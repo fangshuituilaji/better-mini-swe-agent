@@ -266,36 +266,51 @@ class MiniTuiApp(App[None]):
 
     .user-msg {
         background: #252530;
+        border: round #353644;
         border-left: solid #d97757;
         padding: 0 2;
-        margin: 1 0 1 0;
-        color: #ffffff;
+        margin: 0 0 1 0;
+        color: #f3f4f6;
         text-style: bold;
+    }
+
+    .assistant-capsule {
+        height: auto;
+        background: #181c26;
+        border: round #2b3448;
+        border-left: solid #7dd3fc;
+        padding: 0 1;
+        margin: 0 0 1 0;
     }
 
     .assistant-header {
         color: #7dd3fc;
         text-style: bold;
-        padding: 0 2;
-        margin: 1 0 0 0;
+        padding: 0 1;
+        margin: 0;
     }
 
     .assistant-msg {
-        margin: 0 0 1 0;
-        padding: 0 2 0 4;
+        margin: 0;
+        padding: 0 1 0 3;
         background: transparent;
-        color: #e4e4e7;
+        color: #e5e7eb;
+    }
+
+    .assistant-msg > MarkdownBlock:last-child {
+        margin-bottom: 0;
     }
 
     .system-note {
         color: #71717a;
         padding: 0 2;
+        margin: 0 0 1 0;
     }
 
     .error-note {
         color: #f87171;
         padding: 0 2;
-        margin: 1 0 0 0;
+        margin: 0 0 1 0;
     }
 
     ToolCallCard,
@@ -305,7 +320,7 @@ class MiniTuiApp(App[None]):
         background: transparent;
         border: none;
         padding: 0;
-        margin: 0 0 0 1;
+        margin: 0 0 1 0;
     }
 
     ToolCallCard:focus-within,
@@ -327,16 +342,16 @@ class MiniTuiApp(App[None]):
     ToolCallCard > CollapsibleTitle:focus,
     ThinkingCard > CollapsibleTitle:hover,
     ThinkingCard > CollapsibleTitle:focus {
-        background: #1f1f26;
+        background: #1b1d25;
         color: #fafafa;
         text-style: none;
     }
 
     ToolCallCard > Contents,
     ThinkingCard > Contents {
-        margin: 0 1 1 3;
+        margin: 0 1 0 3;
         padding: 1 2;
-        background: #1a1a20;
+        background: #171820;
         border-left: solid #3f3f46;
     }
 
@@ -381,7 +396,7 @@ class MiniTuiApp(App[None]):
     #status-line {
         color: #d97757;
         padding: 0 2;
-        margin: 1 0 0 0;
+        margin: 0 0 1 0;
         display: none;
     }
 
@@ -619,8 +634,12 @@ class MiniTuiApp(App[None]):
         self._mount_before_status(Static(f"[bold #d97757]❯[/] {escape(text)}", markup=True, classes="user-msg"))
 
     def add_assistant_message(self, text: str) -> None:
-        self._mount_before_status(Static("◆ mini", markup=False, classes="assistant-header"))
-        self._mount_before_status(Markdown(text, classes="assistant-msg"))
+        capsule = Vertical(
+            Static("◆ mini", markup=False, classes="assistant-header"),
+            Markdown(text, classes="assistant-msg"),
+            classes="assistant-capsule",
+        )
+        self._mount_before_status(capsule)
 
     def add_system_note(self, text: str, *, error: bool = False) -> None:
         cls = "error-note" if error else "system-note"
@@ -656,12 +675,12 @@ class MiniTuiApp(App[None]):
         card.set_text(text, finished=finished)
         self._maybe_follow_bottom(was_following, mark_unread=True)
 
-    def start_assistant_stream(self) -> tuple[Static, Markdown]:
+    def start_assistant_stream(self) -> tuple[Vertical, Markdown]:
         header = Static("◆ mini", markup=False, classes="assistant-header")
         md = Markdown("", classes="assistant-msg")
-        self._mount_before_status(header)
-        self._mount_before_status(md)
-        return header, md
+        capsule = Vertical(header, md, classes="assistant-capsule")
+        self._mount_before_status(capsule)
+        return capsule, md
 
     def update_assistant_stream(self, md: Markdown, text: str) -> None:
         scroll = self.query_one("#chat-scroll", ChatScroll)
@@ -912,23 +931,23 @@ class TuiAgent(DefaultAgent):
         self._call_ui(self._app.set_busy, True, "思考中...")
 
         thinking_card: ThinkingCard | None = None
-        assistant_header: Static | None = None
+        assistant_capsule: Vertical | None = None
         assistant_md: Markdown | None = None
         reasoning_buf: list[str] = []
         content_buf: list[str] = []
         last_flush = 0.0
 
         def cleanup() -> None:
-            nonlocal thinking_card, assistant_header, assistant_md
-            self._call_ui(self._app.remove_widgets, thinking_card, assistant_header, assistant_md)
+            nonlocal thinking_card, assistant_capsule, assistant_md
+            self._call_ui(self._app.remove_widgets, thinking_card, assistant_capsule)
             thinking_card = None
-            assistant_header = None
+            assistant_capsule = None
             assistant_md = None
             reasoning_buf.clear()
             content_buf.clear()
 
         def on_stream_event(kind: str, delta: str) -> None:
-            nonlocal thinking_card, assistant_header, assistant_md, last_flush
+            nonlocal thinking_card, assistant_capsule, assistant_md, last_flush
             now = time.monotonic()
             if kind == "reset":
                 cleanup()
@@ -956,7 +975,7 @@ class TuiAgent(DefaultAgent):
                     )
                 content_buf.append(delta)
                 if assistant_md is None:
-                    assistant_header, assistant_md = self._call_ui(self._app.start_assistant_stream)
+                    assistant_capsule, assistant_md = self._call_ui(self._app.start_assistant_stream)
                     last_flush = 0.0
                 if now - last_flush >= 0.05:
                     self._call_ui(self._app.update_assistant_stream, assistant_md, "".join(content_buf))
@@ -975,7 +994,8 @@ class TuiAgent(DefaultAgent):
         if assistant_md is not None and final_text:
             self._call_ui(self._app.update_assistant_stream, assistant_md, final_text)
         elif assistant_md is not None and not final_text:
-            self._call_ui(self._app.remove_widgets, assistant_header, assistant_md)
+            self._call_ui(self._app.remove_widgets, assistant_capsule)
+            assistant_capsule = None
             assistant_md = None
 
         self._streamed_turn = thinking_card is not None or assistant_md is not None

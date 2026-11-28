@@ -446,6 +446,9 @@ def test_tui_streaming_thinking_and_content():
             assert thinking_cards[0].collapsed is False
 
             # Assistant Markdown mounted exactly once (no duplicate from add_messages)
+            capsules = list(app.query(".assistant-capsule"))
+            assert len(capsules) == 1
+            assert len(list(capsules[0].query(".assistant-header"))) == 1
             assert len(list(app.query(Markdown))) == 1
 
             chat_input.insert("/exit")
@@ -454,3 +457,58 @@ def test_tui_streaming_thinking_and_content():
 
     asyncio.run(scenario())
     assert agent.n_calls == 1
+
+
+def test_tui_uniform_spacing_and_capsules():
+    """Verify 3A 1-row uniform spacing across user capsule, thinking/tool rows, and assistant capsules."""
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+
+    agent = TuiAgent(model=_make_tc_model([]), env=LocalEnvironment(), **config)
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.add_user_message("测试一下 3A 等距和胶囊")
+            t_card = app.add_thinking_card()
+            app.update_thinking_card(t_card, "先思考一下", finished=True)
+            app.add_assistant_message("中间过程输出段落一。\n\n- 列表项 A\n- 列表项 B")
+            tool_card = app.add_tool_card("echo ok")
+            app.update_tool_card(tool_card, returncode=0, output="ok")
+            capsule, md = app.start_assistant_stream()
+            await pilot.pause()
+            app.update_assistant_stream(md, "最终回复段落。")
+            await _wait_until(
+                lambda: (
+                    len(list(app.query(".assistant-capsule"))) == 2
+                    and all(
+                        len(list(c.query(Markdown))) == 1 and len(list(c.query_one(Markdown).children)) >= 1
+                        for c in app.query(".assistant-capsule")
+                    )
+                ),
+                pilot,
+            )
+            await pilot.pause()
+
+            capsules = list(app.query(".assistant-capsule"))
+            assert len(capsules) == 2
+            for cap in capsules:
+                assert len(list(cap.query(".assistant-header"))) == 1
+                md_widget = cap.query_one(Markdown)
+                blocks = list(md_widget.children)
+                assert len(blocks) >= 1
+                assert blocks[-1].styles.margin.bottom == 0
+
+            scroll = app.query_one("#chat-scroll", ChatScroll)
+            ordered = [w for w in scroll.children if w.id != "status-line"]
+            assert len(ordered) == 5
+            for prev, nxt in zip(ordered, ordered[1:]):
+                gap = nxt.region.y - (prev.region.y + prev.region.height)
+                assert gap == 1, f"Expected 1-row gap between {prev} and {nxt}, got {gap}"
+
+            app.query_one("#chat-input", ChatInput).insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
