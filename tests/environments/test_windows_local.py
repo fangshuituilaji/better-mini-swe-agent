@@ -45,7 +45,11 @@ def test_build_windows_cmdline_and_python_rewrite():
         "-EncodedCommand",
     ]
     decoded = base64.b64decode(argv[6]).decode("utf-16-le")
-    assert "[Text.Encoding]::UTF8" in decoded
+    assert "$ProgressPreference = 'SilentlyContinue'" in decoded
+    assert "New-Object System.Text.UTF8Encoding($false)" in decoded
+    assert "try { [Console]::OutputEncoding = $utf8NoBom } catch {}" in decoded
+    assert "try { [Console]::InputEncoding = $utf8NoBom } catch {}" in decoded
+    assert "$Error.Clear()" in decoded
     assert cmd in decoded
     assert build_windows_cmdline(cmd) == argv
 
@@ -72,3 +76,14 @@ def test_platform_isolation_between_posix_and_windows():
     assert win_reg.get("bash").label == "PowerShell"
     assert win_reg.get("bash").icon == "🪟"
     assert "cwd" in win_reg.get("bash").schema["function"]["parameters"]["properties"]
+
+
+def test_windows_check_finished_strips_bom_and_crlf():
+    import pytest
+
+    from minisweagent.exceptions import Submitted
+
+    env = WindowsLocalEnvironment()
+    with pytest.raises(Submitted) as exc_info:
+        env._check_finished({"output": "\ufeffCOMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\r\n", "returncode": 0})
+    assert exc_info.value.messages[0]["extra"]["exit_status"] == "Submitted"

@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import queue
 import threading
 import time
 from collections.abc import Callable
@@ -81,6 +82,45 @@ class LitellmModel:
             self._tool_schemas = [BASH_TOOL]
             self._allowed_tools = None
 
+    @staticmethod
+    def _close_stream(stream: Any) -> None:
+        close_fn = getattr(stream, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _raise_if_cancelled(cancel_event: threading.Event | None, msg: str) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise UserInterruption(
+                {
+                    "role": "user",
+                    "content": msg,
+                    "extra": {"interrupt_type": "UserCancel"},
+                }
+            )
+
+    def _completion_with_stream_fallback(self, messages: list[dict[str, str]], call_kwargs: dict[str, Any]):
+        try:
+            return litellm.completion(
+                model=self.config.model_name,
+                messages=messages,
+                tools=self._tool_schemas,
+                **call_kwargs,
+            )
+        except (litellm.exceptions.BadRequestError, litellm.exceptions.UnsupportedParamsError) as e:
+            if "stream_options" not in str(e):
+                raise
+            call_kwargs.pop("stream_options", None)
+            return litellm.completion(
+                model=self.config.model_name,
+                messages=messages,
+                tools=self._tool_schemas,
+                **call_kwargs,
+            )
+
     def _query(
         self,
         messages: list[dict[str, str]],
@@ -90,77 +130,94 @@ class LitellmModel:
         cancel_event: threading.Event | None = None,
         **kwargs,
     ):
-        if cancel_event is not None and cancel_event.is_set():
-            raise UserInterruption(
-                {
-                    "role": "user",
-                    "content": "[Model query interrupted by user]",
-                    "extra": {"interrupt_type": "UserCancel"},
-                }
-            )
+        self._raise_if_cancelled(cancel_event, "[Model query interrupted by user]")
         try:
             call_kwargs = self.config.model_kwargs | kwargs
             call_kwargs.setdefault("timeout", self.config.timeout)
             if on_stream_event is None or not use_stream:
                 call_kwargs.pop("stream", None)
                 call_kwargs.pop("stream_options", None)
-                return litellm.completion(
-                    model=self.config.model_name,
-                    messages=messages,
-                    tools=self._tool_schemas,
-                    **call_kwargs,
-                )
+                if cancel_event is None:
+                    return litellm.completion(
+                        model=self.config.model_name,
+                        messages=messages,
+                        tools=self._tool_schemas,
+                        **call_kwargs,
+                    )
+                result_q: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+
+                def _nonstream_worker() -> None:
+                    try:
+                        resp = litellm.completion(
+                            model=self.config.model_name,
+                            messages=messages,
+                            tools=self._tool_schemas,
+                            **call_kwargs,
+                        )
+                        result_q.put(("ok", resp))
+                    except BaseException as exc:
+                        result_q.put(("err", exc))
+
+                threading.Thread(target=_nonstream_worker, daemon=True).start()
+                while True:
+                    self._raise_if_cancelled(cancel_event, "[Model query interrupted by user]")
+                    try:
+                        kind, payload = result_q.get(timeout=0.05)
+                    except queue.Empty:
+                        continue
+                    if kind == "err":
+                        raise payload
+                    return payload
+
             call_kwargs.setdefault("stream", True)
             call_kwargs.setdefault("stream_options", {"include_usage": True})
-            try:
-                stream = litellm.completion(
-                    model=self.config.model_name,
-                    messages=messages,
-                    tools=self._tool_schemas,
-                    **call_kwargs,
-                )
-            except (litellm.exceptions.BadRequestError, litellm.exceptions.UnsupportedParamsError) as e:
-                if "stream_options" not in str(e):
-                    raise
-                call_kwargs.pop("stream_options", None)
-                stream = litellm.completion(
-                    model=self.config.model_name,
-                    messages=messages,
-                    tools=self._tool_schemas,
-                    **call_kwargs,
-                )
             chunks: list[Any] = []
-            try:
+            if cancel_event is None:
+                stream = self._completion_with_stream_fallback(messages, call_kwargs)
                 for chunk in stream:
-                    if cancel_event is not None and cancel_event.is_set():
-                        close_fn = getattr(stream, "close", None)
-                        if callable(close_fn):
-                            close_fn()
-                        raise UserInterruption(
-                            {
-                                "role": "user",
-                                "content": "[Model stream interrupted by user]",
-                                "extra": {"interrupt_type": "UserCancel"},
-                            }
-                        )
                     chunks.append(chunk)
-                    choices = getattr(chunk, "choices", None)
-                    if not choices:
-                        continue
-                    delta = getattr(choices[0], "delta", None)
-                    if delta is None:
-                        continue
-                    rc = delta.get("reasoning_content") if isinstance(delta, dict) else getattr(delta, "reasoning_content", None)
-                    if rc:
-                        on_stream_event("reasoning", rc)
-                    txt = delta.get("content") if isinstance(delta, dict) else getattr(delta, "content", None)
-                    if txt:
-                        on_stream_event("content", txt)
-            except UserInterruption:
-                close_fn = getattr(stream, "close", None)
-                if callable(close_fn):
-                    close_fn()
-                raise
+                    self._emit_stream_chunk(chunk, on_stream_event)
+            else:
+                chunk_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+                stream_holder: list[Any] = [None]
+
+                def _stream_worker() -> None:
+                    try:
+                        s = self._completion_with_stream_fallback(messages, call_kwargs)
+                        stream_holder[0] = s
+                        for c in s:
+                            if cancel_event.is_set():
+                                break
+                            chunk_q.put(("chunk", c))
+                        chunk_q.put(("done", None))
+                    except BaseException as exc:
+                        chunk_q.put(("err", exc))
+
+                threading.Thread(target=_stream_worker, daemon=True).start()
+                try:
+                    while True:
+                        if cancel_event.is_set():
+                            self._close_stream(stream_holder[0])
+                            raise UserInterruption(
+                                {
+                                    "role": "user",
+                                    "content": "[Model stream interrupted by user]",
+                                    "extra": {"interrupt_type": "UserCancel"},
+                                }
+                            )
+                        try:
+                            kind, payload = chunk_q.get(timeout=0.05)
+                        except queue.Empty:
+                            continue
+                        if kind == "done":
+                            break
+                        if kind == "err":
+                            raise payload
+                        chunks.append(payload)
+                        self._emit_stream_chunk(payload, on_stream_event)
+                except UserInterruption:
+                    self._close_stream(stream_holder[0])
+                    raise
             if not chunks:
                 raise RuntimeError("Empty streaming response from model")
             rebuilt = litellm.stream_chunk_builder(chunks, messages=messages)
@@ -170,6 +227,21 @@ class LitellmModel:
         except litellm.exceptions.AuthenticationError as e:
             e.message += " You can permanently set your API key with `mini-extra config set KEY VALUE`."
             raise e
+
+    @staticmethod
+    def _emit_stream_chunk(chunk: Any, on_stream_event: Callable[[str, str], None]) -> None:
+        choices = getattr(chunk, "choices", None)
+        if not choices:
+            return
+        delta = getattr(choices[0], "delta", None)
+        if delta is None:
+            return
+        rc = delta.get("reasoning_content") if isinstance(delta, dict) else getattr(delta, "reasoning_content", None)
+        if rc:
+            on_stream_event("reasoning", rc)
+        txt = delta.get("content") if isinstance(delta, dict) else getattr(delta, "content", None)
+        if txt:
+            on_stream_event("content", txt)
 
     def _prepare_messages_for_api(self, messages: list[dict]) -> list[dict]:
         prepared = [{k: v for k, v in msg.items() if k != "extra"} for msg in messages]

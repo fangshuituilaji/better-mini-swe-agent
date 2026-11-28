@@ -98,8 +98,12 @@ def rewrite_python_command(command: str, *, which: Callable[[str], str | None] =
 
 
 _PS_UTF8_PRELUDE = (
-    "$OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
-    "[Console]::InputEncoding = [Text.Encoding]::UTF8\n"
+    "$ProgressPreference = 'SilentlyContinue'\n"
+    "$utf8NoBom = New-Object System.Text.UTF8Encoding($false)\n"
+    "$OutputEncoding = $utf8NoBom\n"
+    "try { [Console]::OutputEncoding = $utf8NoBom } catch {}\n"
+    "try { [Console]::InputEncoding = $utf8NoBom } catch {}\n"
+    "$Error.Clear()\n"
     "$env:PYTHONIOENCODING = 'utf-8'\n"
     "$env:PYTHONUTF8 = '1'\n"
 )
@@ -235,7 +239,7 @@ class WindowsLocalEnvironment:
         return output
 
     def _check_finished(self, output: dict[str, Any]) -> None:
-        lines = output.get("output", "").lstrip().splitlines(keepends=True)
+        lines = output.get("output", "").lstrip("\ufeff \t\r\n").splitlines(keepends=True)
         if lines and lines[0].strip() == "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" and output["returncode"] == 0:
             submission = "".join(lines[1:])
             raise Submitted(

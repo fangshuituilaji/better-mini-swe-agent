@@ -122,6 +122,21 @@ class ChatInput(TextArea):
         )
 
     async def _on_key(self, event: events.Key) -> None:
+        if event.key == "ctrl+c" and not self.selected_text:
+            event.stop()
+            event.prevent_default()
+            self.app.action_interrupt_or_quit()
+            return
+        if event.key == "ctrl+d" and not self.text:
+            event.stop()
+            event.prevent_default()
+            self.app.action_quit_app()
+            return
+        if event.key == "escape":
+            event.stop()
+            event.prevent_default()
+            self.app.action_interrupt_busy()
+            return
         if event.key == "enter":
             event.stop()
             event.prevent_default()
@@ -893,7 +908,7 @@ class MiniTuiApp(App[None]):
     BINDINGS = [
         Binding("ctrl+d", "quit_app", "退出", show=False),
         Binding("ctrl+c", "interrupt_or_quit", "中断/退出", show=False),
-        Binding("escape", "interrupt_busy", "中断", show=False),
+        Binding("escape", "interrupt_busy", "中断", show=False, priority=True),
     ]
 
     def __init__(
@@ -1396,6 +1411,9 @@ class MiniTuiApp(App[None]):
         self.exit()
 
     def action_interrupt_busy(self) -> None:
+        if len(self.screen_stack) > 1:
+            self.pop_screen()
+            return
         if self._awaiting_confirm:
             self._resolve_confirm(False, "用户中断执行")
             return
@@ -1521,6 +1539,18 @@ class TuiAgent(DefaultAgent):
         if self._app is not None:
             self._call_ui(self._app.add_system_note, "已中断当前操作，等待你的下一条指令。")
             self._call_ui(self._app.set_busy, False)
+            with self._steer_lock:
+                late_steer = self._steer_message
+                if late_steer:
+                    self._steer_message = None
+                    self._interrupt_event.clear()
+            if late_steer:
+                self._call_ui(self._app.set_busy, True, "思考中...")
+                return {
+                    "role": "user",
+                    "content": f"[User interrupted and redirected]: {late_steer}",
+                    "extra": {"interrupt_type": "UserSteer", "steer_message": late_steer},
+                }
             next_input = self._input_queue.get()
             if next_input is None or self._stop_event.is_set():
                 raise Submitted(
@@ -1785,7 +1815,11 @@ class TuiAgent(DefaultAgent):
                 if self.compact_context():
                     if self._app is not None:
                         self._call_ui(self._app.add_system_note, "检测到上下文超限，已自动压缩历史并重试...")
-                    message = self.model.query(self.messages, **query_kwargs)
+                    try:
+                        message = self.model.query(self.messages, **query_kwargs)
+                    except UserInterruption:
+                        cleanup()
+                        raise UserInterruption(self._resolve_interrupt())
                 else:
                     raise
             else:

@@ -216,3 +216,36 @@ def test_litellm_model_cancel_event_stops_stream():
         except UserInterruption as e:
             assert e.messages[0]["extra"]["interrupt_type"] == "UserCancel"
     assert closed is True
+
+
+def test_litellm_model_cancel_event_interrupts_blocking_ttfb():
+    import threading
+    import time
+
+    from minisweagent.exceptions import UserInterruption
+
+    model = LitellmModel(model_name="openai/gpt-4o", cost_tracking="ignore_errors")
+    cancel = threading.Event()
+    timer = threading.Timer(0.1, cancel.set)
+    timer.start()
+
+    def slow_completion(**kwargs):
+        time.sleep(5)
+        return SimpleNamespace(choices=[])
+
+    try:
+        with patch("minisweagent.models.litellm_model.litellm.completion", side_effect=slow_completion):
+            start = time.monotonic()
+            try:
+                model.query(
+                    [{"role": "user", "content": "hi"}],
+                    on_stream_event=lambda k, d: None,
+                    cancel_event=cancel,
+                )
+                raise AssertionError("Expected UserInterruption")
+            except UserInterruption as e:
+                elapsed = time.monotonic() - start
+                assert elapsed < 1.0
+                assert e.messages[0]["extra"]["interrupt_type"] == "UserCancel"
+    finally:
+        timer.cancel()
