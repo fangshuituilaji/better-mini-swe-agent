@@ -1499,6 +1499,7 @@ class MiniTuiApp(App[None]):
             if self._busy:
                 self.add_system_note("Agent 正在处理中，请稍候再开启新会话...")
                 return
+            self._clear_pending_images()
             self.agent.reset_session()
             scroll = self.query_one("#chat-scroll", ChatScroll)
             for child in list(scroll.children):
@@ -1952,7 +1953,16 @@ class TuiAgent(DefaultAgent):
                     except Exception:
                         return
 
+    def _ensure_system_message(self) -> None:
+        if not self.messages or self.messages[0].get("role") != "system":
+            sys_msg = self.model.format_message(
+                role="system",
+                content=self._render_template(self.config.system_template),
+            )
+            self.messages.insert(0, sys_msg)
+
     def query(self) -> dict:
+        self._ensure_system_message()
         cfg = getattr(self.model, "config", None)
         model_name = getattr(cfg, "model_name", "")
         context_window = getattr(cfg, "context_window", 0) or 0
@@ -2142,6 +2152,7 @@ class TuiAgent(DefaultAgent):
         outputs: list[dict] = []
         last_card: ToolCallCard | None = None
         interrupted_cancel = False
+        observations_added = False
         try:
             for action in actions:
                 if self._interrupt_event.is_set():
@@ -2263,11 +2274,18 @@ class TuiAgent(DefaultAgent):
                 self._call_ui(self._app.add_assistant_message, submission.strip())
             if last_card is not None:
                 self._call_ui(self._app.remove_tool_card, last_card)
-            self._wait_for_next_turn_or_submit(e)
-        finally:
-            result = super().add_messages(
+            super().add_messages(
                 *self.model.format_observation_messages(message, outputs, self.get_template_vars())
             )
+            observations_added = True
+            self._wait_for_next_turn_or_submit(e)
+        finally:
+            if observations_added:
+                result = []
+            else:
+                result = super().add_messages(
+                    *self.model.format_observation_messages(message, outputs, self.get_template_vars())
+                )
             if not interrupted_cancel:
                 tool_images: list[AttachedImage] = []
                 for out in outputs:

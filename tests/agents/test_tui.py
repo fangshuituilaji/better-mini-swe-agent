@@ -1255,3 +1255,96 @@ def test_tui_image_paste_command_and_read_file_vision_flow(tmp_path):
             await pilot.pause()
 
     asyncio.run(scenario())
+
+
+def test_tui_new_session_injects_system_prompt_without_stale_tool_msg(tmp_path):
+    from types import SimpleNamespace
+
+    from minisweagent.environments.local import LocalEnvironment
+    from minisweagent.models.utils.actions_toolcall import format_toolcall_observation_messages
+
+    class NewSessionModel:
+        supports_streaming = True
+
+        def __init__(self):
+            self.config = SimpleNamespace(model_name="m", provider_id="p", context_window=0, reasoning_effort="high")
+            self.seen_messages = []
+            self.calls = 0
+
+        def query(self, messages, on_stream_event=None, cancel_event=None, **kwargs):
+            self.calls += 1
+            self.seen_messages.append([dict(m) for m in messages])
+            return {
+                "role": "assistant",
+                "content": f"第{self.calls}轮完成",
+                "extra": {
+                    "actions": [
+                        {
+                            "command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+                            "tool_name": "bash",
+                            "tool_call_id": f"tc_{self.calls}",
+                            "args": {"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"},
+                        }
+                    ],
+                    "cost": 0.0,
+                },
+            }
+
+        def format_message(self, **kwargs):
+            return kwargs
+
+        def get_template_vars(self, **kwargs):
+            return {"model_name": "m"}
+
+        def serialize(self):
+            return {"info": {"config": {"model": {"model_name": "m"}}}}
+
+        def format_observation_messages(self, message, outputs, template_vars=None):
+            return format_toolcall_observation_messages(
+                actions=message.get("extra", {}).get("actions", []),
+                outputs=outputs,
+                observation_template="{{ output.output }}",
+                template_vars=template_vars,
+            )
+
+    model = NewSessionModel()
+    agent = TuiAgent(
+        model=model,
+        env=LocalEnvironment(cwd=str(tmp_path)),
+        system_template="SYS_PROMPT_CHECK",
+        instance_template="{{task}}",
+        mode="yolo",
+        confirm_exit=True,
+        cost_limit=0.0,
+        step_limit=0,
+    )
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+
+            chat_input.insert("旧会话问题")
+            await pilot.press("enter")
+            await _wait_until(lambda: not app._busy and model.calls == 1, pilot)
+
+            chat_input.insert("/new")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert agent.messages == []
+
+            chat_input.insert("新会话第一个问题")
+            await pilot.press("enter")
+            await _wait_until(lambda: not app._busy and model.calls == 2, pilot)
+
+            turn2_msgs = model.seen_messages[1]
+            assert [m.get("role") for m in turn2_msgs] == ["system", "user"]
+            assert turn2_msgs[0]["content"] == "SYS_PROMPT_CHECK"
+            assert turn2_msgs[1]["content"] == "新会话第一个问题"
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
