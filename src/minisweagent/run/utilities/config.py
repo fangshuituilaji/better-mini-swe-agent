@@ -60,7 +60,9 @@ def prompt(*args, **kwargs):
 
 
 def configure_if_first_time():
-    if not os.getenv("MSWEA_CONFIGURED"):
+    from minisweagent.config.providers import has_configured_provider
+
+    if not os.getenv("MSWEA_CONFIGURED") and not has_configured_provider():
         console.print(Rule())
         setup()
         console.print(Rule())
@@ -122,7 +124,7 @@ def unset(key: str | None = Argument(None, help="The key to unset")):
 @app.command()
 def edit():
     """Edit the global config file."""
-    editor = os.getenv("EDITOR", "nano")
+    editor = os.getenv("EDITOR", "notepad" if os.name == "nt" else "nano")
     subprocess.run([editor, global_config_file])
     _reload_config()
 

@@ -23,6 +23,10 @@ agent:
     <important>
     You are on macOS: use `sed -i ''` instead of `sed -i`.
     </important>
+    {%- elif system == "Windows" %}
+    <important>
+    You are on Windows: shell commands run in `cmd.exe` by default. Prefer `read_file`, `edit_file`, and `write_file` over POSIX utilities (`cat`, `sed`, `grep`). Do not prefix commands with `VAR=value cmd`; use `set VAR=value && cmd` or PowerShell when needed. Issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` without quotes.
+    </important>
     {%- endif %}
   instance_template: "{{task}}"
   step_limit: 0
@@ -31,6 +35,7 @@ agent:
   chat_mode: true
 environment:
   env:
+    PYTHONUTF8: '1'
     PAGER: cat
     MANPAGER: cat
     LESS: -R

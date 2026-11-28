@@ -1,0 +1,313 @@
+"""Cross-platform structured provider & model configuration (~/.better-mini-swe-agent/settings.json)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+ProtocolType = Literal["openai", "anthropic", "gemini", "openrouter", "litellm"]
+
+_ENV_VAR_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+
+class ProviderConfig(BaseModel):
+    """Single model provider entry stored in settings.json."""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: str
+    protocol: ProtocolType = "openai"
+    base_url: str = ""
+    api_key: str = ""
+    api_key_env: str = ""
+    model: str = ""
+    models: list[str] = Field(default_factory=list)
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+
+
+class SettingsFile(BaseModel):
+    """Root schema for ~/.better-mini-swe-agent/settings.json."""
+
+    model_config = ConfigDict(extra="allow")
+
+    schema_version: int = 1
+    active_provider: str = ""
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)
+
+
+BUILTIN_PROVIDER_PRESETS: dict[str, ProviderConfig] = {
+    "deepseek": ProviderConfig(
+        name="DeepSeek",
+        protocol="openai",
+        base_url="https://api.deepseek.com/v1",
+        api_key_env="DEEPSEEK_API_KEY",
+        model="deepseek-chat",
+        models=["deepseek-chat", "deepseek-reasoner"],
+    ),
+    "openai": ProviderConfig(
+        name="OpenAI",
+        protocol="openai",
+        base_url="",
+        api_key_env="OPENAI_API_KEY",
+        model="gpt-5.4",
+        models=["gpt-5.4", "gpt-5.4-mini", "gpt-4o"],
+    ),
+    "anthropic": ProviderConfig(
+        name="Anthropic",
+        protocol="anthropic",
+        base_url="",
+        api_key_env="ANTHROPIC_API_KEY",
+        model="claude-sonnet-4-5-20250929",
+        models=["claude-opus-4-6-20260205", "claude-sonnet-4-5-20250929"],
+    ),
+    "gemini": ProviderConfig(
+        name="Google Gemini",
+        protocol="gemini",
+        base_url="",
+        api_key_env="GEMINI_API_KEY",
+        model="gemini-2.5-pro",
+        models=["gemini-2.5-pro", "gemini-2.5-flash"],
+    ),
+    "openrouter": ProviderConfig(
+        name="OpenRouter",
+        protocol="openrouter",
+        base_url="",
+        api_key_env="OPENROUTER_API_KEY",
+        model="anthropic/claude-sonnet-4.5",
+        models=["anthropic/claude-sonnet-4.5", "openai/gpt-5.4", "deepseek/deepseek-chat"],
+    ),
+    "kimi": ProviderConfig(
+        name="Kimi (Moonshot)",
+        protocol="openai",
+        base_url="https://api.moonshot.cn/v1",
+        api_key_env="MOONSHOT_API_KEY",
+        model="kimi-k2-0905-preview",
+        models=["kimi-k2-0905-preview", "moonshot-v1-128k"],
+    ),
+    "zhipu": ProviderConfig(
+        name="智谱 GLM",
+        protocol="openai",
+        base_url="https://open.bigmodel.cn/api/paas/v4",
+        api_key_env="ZHIPUAI_API_KEY",
+        model="glm-4.6",
+        models=["glm-4.6", "glm-4.5"],
+    ),
+    "minimax": ProviderConfig(
+        name="MiniMax",
+        protocol="openai",
+        base_url="https://api.minimax.chat/v1",
+        api_key_env="MINIMAX_API_KEY",
+        model="MiniMax-M1",
+        models=["MiniMax-M1"],
+    ),
+    "magpie": ProviderConfig(
+        name="Magpie 本地网关",
+        protocol="openai",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="magpie",
+        api_key_env="MAGPIE_API_KEY",
+        model="auto",
+        models=["auto", "claude-sonnet-4-5", "gpt-5.4", "deepseek-chat"],
+    ),
+    "cc-switch": ProviderConfig(
+        name="CC Switch 本地代理",
+        protocol="openai",
+        base_url="http://127.0.0.1:15721/v1",
+        api_key="cc-switch",
+        api_key_env="CC_SWITCH_API_KEY",
+        model="default",
+        models=["default"],
+    ),
+    "ollama": ProviderConfig(
+        name="Ollama 本地模型",
+        protocol="openai",
+        base_url="http://127.0.0.1:11434/v1",
+        api_key="ollama",
+        api_key_env="",
+        model="qwen2.5-coder:32b",
+        models=["qwen2.5-coder:32b", "deepseek-r1:14b"],
+    ),
+}
+
+
+def get_settings_path() -> Path:
+    """Return the cross-platform settings.json path."""
+    override = os.getenv("BETTER_MINI_SETTINGS_PATH") or os.getenv("MSWEA_SETTINGS_PATH")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".better-mini-swe-agent" / "settings.json"
+
+
+def load_settings(path: Path | None = None) -> SettingsFile:
+    """Load settings.json, returning an empty SettingsFile if absent."""
+    target = path or get_settings_path()
+    if not target.is_file():
+        return SettingsFile()
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    return SettingsFile.model_validate(raw)
+
+
+def save_settings(settings: SettingsFile, path: Path | None = None) -> Path:
+    """Atomically write settings.json while preserving extra metadata fields."""
+    target = path or get_settings_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_suffix(".json.tmp")
+    payload = json.dumps(settings.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"
+    tmp_path.write_text(payload, encoding="utf-8")
+    os.replace(tmp_path, target)
+    return target
+
+
+def list_all_providers(settings: SettingsFile | None = None) -> dict[str, tuple[ProviderConfig, bool]]:
+    """Return merged {provider_id: (ProviderConfig, is_saved_in_settings)}."""
+    loaded = settings or load_settings()
+    merged: dict[str, tuple[ProviderConfig, bool]] = {
+        pid: (preset.model_copy(deep=True), False) for pid, preset in BUILTIN_PROVIDER_PRESETS.items()
+    }
+    for pid, cfg in loaded.providers.items():
+        merged[pid] = (cfg.model_copy(deep=True), True)
+    return merged
+
+
+def resolve_api_key(provider: ProviderConfig) -> str:
+    """Resolve API key from literal value, ${ENV_VAR} reference, or api_key_env."""
+    raw = provider.api_key.strip()
+    if raw:
+        if match := _ENV_VAR_RE.match(raw):
+            return os.getenv(match.group(1), "").strip()
+        return raw
+    if provider.api_key_env:
+        return os.getenv(provider.api_key_env.strip(), "").strip()
+    return ""
+
+
+def format_litellm_model_name(provider: ProviderConfig, model_override: str | None = None) -> str:
+    """Format model name for LiteLLM according to provider protocol and base_url."""
+    raw = (model_override or provider.model).strip()
+    if not raw or provider.protocol == "litellm":
+        return raw
+    if provider.protocol == "openai":
+        if raw.startswith("openai/"):
+            return raw
+        if provider.base_url.strip() or "/" not in raw:
+            return f"openai/{raw}"
+        return raw
+    prefix = f"{provider.protocol}/"
+    return raw if raw.startswith(prefix) else f"{prefix}{raw}"
+
+
+def build_model_config_from_provider(
+    provider_id: str,
+    provider: ProviderConfig,
+    *,
+    base_config: dict[str, Any] | None = None,
+    model_override: str | None = None,
+) -> dict[str, Any]:
+    """Merge a ProviderConfig into a LitellmModel config dict."""
+    cfg = copy.deepcopy(base_config) if base_config else {}
+    cfg["provider_id"] = provider_id
+    model_name = format_litellm_model_name(provider, model_override)
+    if model_name:
+        cfg["model_name"] = model_name
+
+    model_kwargs = dict(cfg.get("model_kwargs") or {})
+    if provider.base_url.strip():
+        model_kwargs.setdefault("api_base", provider.base_url.strip())
+    if resolved_key := resolve_api_key(provider):
+        model_kwargs.setdefault("api_key", resolved_key)
+    if provider.extra_headers:
+        model_kwargs.setdefault("extra_headers", dict(provider.extra_headers))
+    if model_kwargs:
+        cfg["model_kwargs"] = model_kwargs
+
+    if provider.base_url.strip() and "cost_tracking" not in cfg and "MSWEA_COST_TRACKING" not in os.environ:
+        cfg["cost_tracking"] = "ignore_errors"
+    return cfg
+
+
+def get_active_provider(
+    settings_path: Path | None = None,
+    provider_id: str | None = None,
+) -> tuple[str, ProviderConfig] | None:
+    """Look up the requested or active provider from settings.json and built-in presets."""
+    settings = load_settings(settings_path)
+    target_id = (provider_id or settings.active_provider).strip()
+    if not target_id:
+        return None
+    if target_id in settings.providers:
+        return target_id, settings.providers[target_id]
+    if target_id in BUILTIN_PROVIDER_PRESETS:
+        return target_id, BUILTIN_PROVIDER_PRESETS[target_id].model_copy(deep=True)
+    return None
+
+
+def has_configured_provider(settings_path: Path | None = None) -> bool:
+    """Return True if settings.json has an active provider or any saved provider."""
+    settings = load_settings(settings_path)
+    return bool(settings.active_provider.strip() or settings.providers)
+
+
+def set_active_provider(
+    provider_id: str,
+    *,
+    model: str | None = None,
+    settings_path: Path | None = None,
+) -> SettingsFile:
+    """Activate a provider (materializing from preset if needed) and save settings.json."""
+    settings = load_settings(settings_path)
+    if provider_id in settings.providers:
+        cfg = settings.providers[provider_id]
+    elif provider_id in BUILTIN_PROVIDER_PRESETS:
+        cfg = BUILTIN_PROVIDER_PRESETS[provider_id].model_copy(deep=True)
+        settings.providers[provider_id] = cfg
+    else:
+        raise ValueError(f"Unknown provider '{provider_id}'.")
+
+    if model is not None and model.strip():
+        clean_model = model.strip()
+        cfg.model = clean_model
+        if clean_model not in cfg.models:
+            cfg.models.insert(0, clean_model)
+
+    settings.active_provider = provider_id
+    save_settings(settings, settings_path)
+    return settings
+
+
+def upsert_provider(
+    provider_id: str,
+    provider: ProviderConfig,
+    *,
+    activate: bool = False,
+    settings_path: Path | None = None,
+) -> SettingsFile:
+    """Create or update a provider in settings.json."""
+    clean_id = provider_id.strip()
+    if not clean_id:
+        raise ValueError("Provider ID cannot be empty.")
+    settings = load_settings(settings_path)
+    if provider.model and provider.model not in provider.models:
+        provider.models = [provider.model, *provider.models]
+    settings.providers[clean_id] = provider
+    if activate or not settings.active_provider:
+        settings.active_provider = clean_id
+    save_settings(settings, settings_path)
+    return settings
+
+
+def remove_provider(provider_id: str, *, settings_path: Path | None = None) -> SettingsFile:
+    """Remove a saved provider from settings.json."""
+    settings = load_settings(settings_path)
+    if provider_id not in settings.providers:
+        raise ValueError(f"Provider '{provider_id}' is not saved in settings.json.")
+    del settings.providers[provider_id]
+    if settings.active_provider == provider_id:
+        settings.active_provider = next(iter(settings.providers), "")
+    save_settings(settings, settings_path)
+    return settings

@@ -512,3 +512,72 @@ def test_tui_uniform_spacing_and_capsules():
             await pilot.pause()
 
     asyncio.run(scenario())
+
+
+def test_tui_provider_modal_and_quick_switch(tmp_path, monkeypatch):
+    """Verify /provider modal saves custom provider + hot-swaps model, and /model quick-switches."""
+    from types import SimpleNamespace
+
+    from textual.widgets import Input
+
+    from minisweagent.agents.tui import ProviderModal
+    from minisweagent.config.providers import load_settings
+
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+
+    created_configs: list[dict] = []
+
+    def fake_factory(model_cfg: dict):
+        created_configs.append(model_cfg)
+        m = _make_tc_model([])
+        m.config = SimpleNamespace(model_name=model_cfg["model_name"], provider_id=model_cfg.get("provider_id", ""))
+        return m
+
+    agent = TuiAgent(
+        model=_make_tc_model([]),
+        env=LocalEnvironment(),
+        model_factory=fake_factory,
+        **config,
+    )
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            chat_input.insert("/provider")
+            await pilot.press("enter")
+            await _wait_until(lambda: isinstance(app.screen, ProviderModal), pilot)
+
+            modal = app.screen
+            modal._load_selection("__custom__")
+            await pilot.pause()
+            modal.query_one("#prov-id", Input).value = "custom-gw"
+            modal.query_one("#prov-name", Input).value = "Custom Gateway"
+            modal.query_one("#prov-base-url", Input).value = "http://127.0.0.1:3425/v1"
+            modal.query_one("#prov-api-key", Input).value = "sk-custom"
+            modal.query_one("#prov-model", Input).value = "deepseek-chat"
+            await pilot.click("#provider-apply")
+            await _wait_until(lambda: not isinstance(app.screen, ProviderModal), pilot)
+
+            settings = load_settings(settings_path)
+            assert settings.active_provider == "custom-gw"
+            assert settings.providers["custom-gw"].base_url == "http://127.0.0.1:3425/v1"
+            assert agent.model.config.model_name == "openai/deepseek-chat"
+            assert "custom-gw / openai/deepseek-chat" in str(app.query_one("#top-bar").render())
+
+            chat_input.insert("/model deepseek-reasoner")
+            await pilot.press("enter")
+            await _wait_until(lambda: agent.model.config.model_name == "openai/deepseek-reasoner", pilot)
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
+    assert len(created_configs) == 2
+

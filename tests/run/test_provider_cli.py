@@ -1,0 +1,74 @@
+"""Tests for mini --version, default chat.yaml entry, and mini-extra provider CLI."""
+
+from typer.testing import CliRunner
+
+from minisweagent import __version__
+from minisweagent.config.providers import load_settings
+from minisweagent.run.mini import DEFAULT_CONFIG_FILE, app as mini_app
+from minisweagent.run.utilities.config import configure_if_first_time
+from minisweagent.run.utilities.provider import app as provider_app
+
+
+def test_default_config_is_chat_yaml_and_version_flag():
+    assert DEFAULT_CONFIG_FILE.name == "chat.yaml"
+    runner = CliRunner()
+    result = runner.invoke(mini_app, ["--version"])
+    assert result.exit_code == 0
+    assert f"better-mini-swe-agent {__version__}" in result.stdout
+
+
+def test_provider_cli_add_use_list_remove_path(tmp_path, monkeypatch):
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+    runner = CliRunner()
+
+    res_path = runner.invoke(provider_app, ["path"])
+    assert res_path.exit_code == 0
+    assert str(settings_path) in res_path.stdout
+
+    res_add = runner.invoke(
+        provider_app,
+        [
+            "add",
+            "my-gw",
+            "--name",
+            "My Gateway",
+            "--protocol",
+            "openai",
+            "--base-url",
+            "http://127.0.0.1:3425/v1",
+            "--api-key",
+            "sk-gw",
+            "--model",
+            "deepseek-chat",
+            "--use",
+        ],
+    )
+    assert res_add.exit_code == 0
+    assert load_settings().active_provider == "my-gw"
+
+    res_use = runner.invoke(provider_app, ["use", "magpie", "--model", "gpt-5.4"])
+    assert res_use.exit_code == 0
+    assert load_settings().active_provider == "magpie"
+    assert load_settings().providers["magpie"].model == "gpt-5.4"
+
+    res_list = runner.invoke(provider_app, ["list"])
+    assert res_list.exit_code == 0
+    assert "my-gw" in res_list.stdout
+    assert "magpie" in res_list.stdout
+
+    res_rm = runner.invoke(provider_app, ["remove", "my-gw"])
+    assert res_rm.exit_code == 0
+    assert "my-gw" not in load_settings().providers
+
+
+def test_configure_if_first_time_skips_when_provider_exists(tmp_path, monkeypatch):
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+    monkeypatch.delenv("MSWEA_CONFIGURED", raising=False)
+
+    runner = CliRunner()
+    runner.invoke(provider_app, ["use", "deepseek"])
+
+    # Should return cleanly without prompting for stdin
+    configure_if_first_time()

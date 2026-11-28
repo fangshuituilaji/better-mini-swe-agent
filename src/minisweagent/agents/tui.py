@@ -19,7 +19,9 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Button, Collapsible, Markdown, Static, TextArea
+from textual.screen import ModalScreen
+from textual.widgets import Button, Collapsible, Input, Markdown, OptionList, Select, Static, TextArea
+from textual.widgets.option_list import Option
 
 from minisweagent.agents.default import AgentConfig, DefaultAgent
 from minisweagent.exceptions import LimitsExceeded, Submitted, TimeExceeded, UserInterruption
@@ -89,7 +91,7 @@ class ChatInput(TextArea):
             soft_wrap=True,
             show_line_numbers=False,
             highlight_cursor_line=False,
-            placeholder="输入消息，Enter 发送 · Ctrl+J 换行 · /y 自动 · /c 确认 · /exit 退出",
+            placeholder="输入消息，Enter 发送 · Ctrl+J 换行 · /provider 切换模型 · /y 自动 · /c 确认 · /exit 退出",
             **kwargs,
         )
 
@@ -224,6 +226,219 @@ class ChatScroll(VerticalScroll):
             super().watch_scroll_y(old_value, new_value)
         if self.is_mounted and hasattr(self.app, "_on_chat_scroll_changed"):
             self.app._on_chat_scroll_changed()
+
+
+class ProviderModal(ModalScreen[dict[str, Any] | None]):
+    """Interactive modal for selecting, editing, or adding a model provider."""
+
+    CSS = """
+    ProviderModal {
+        align: center middle;
+        background: rgba(10, 10, 14, 0.78);
+    }
+
+    #provider-dialog {
+        width: 92;
+        max-width: 95%;
+        height: 32;
+        max-height: 92%;
+        background: #181920;
+        border: round #353644;
+        padding: 1 2;
+    }
+
+    #provider-title {
+        color: #f4f4f5;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+
+    #provider-body {
+        height: 1fr;
+    }
+
+    #provider-list {
+        width: 34;
+        height: 1fr;
+        background: #121318;
+        border: round #2b2e3b;
+        margin-right: 2;
+    }
+
+    #provider-form {
+        width: 1fr;
+        height: 1fr;
+        padding: 0 1;
+    }
+
+    .field-label {
+        color: #a1a1aa;
+        margin-top: 1;
+    }
+
+    .field-label:first-child {
+        margin-top: 0;
+    }
+
+    #provider-form Input,
+    #provider-form Select {
+        margin-bottom: 0;
+    }
+
+    #prov-error {
+        color: #f87171;
+        margin-top: 1;
+        height: auto;
+    }
+
+    #provider-actions {
+        height: auto;
+        align: right middle;
+        margin-top: 1;
+    }
+
+    #provider-actions Button {
+        margin-left: 1;
+    }
+    """
+
+    BINDINGS = [Binding("escape", "cancel", "取消")]
+
+    def __init__(self) -> None:
+        super().__init__()
+        from minisweagent.config.providers import list_all_providers, load_settings
+
+        settings = load_settings()
+        self._active_id = settings.active_provider
+        self._providers = list_all_providers(settings)
+        self._selected_id = self._active_id if self._active_id in self._providers else next(iter(self._providers), "__custom__")
+        self._selected_api_key_env = ""
+
+    def compose(self) -> ComposeResult:
+        options: list[Option] = []
+        for pid, (cfg, saved) in self._providers.items():
+            mark = "● " if pid == self._active_id else "  "
+            tag = "" if saved else " (预设)"
+            options.append(Option(f"{mark}{pid} · {cfg.name}{tag}", id=pid))
+        options.append(Option("＋ 添加自定义供应商", id="__custom__"))
+
+        with Vertical(id="provider-dialog"):
+            yield Static("◆ 选择或自定义模型供应商", id="provider-title")
+            with Horizontal(id="provider-body"):
+                yield OptionList(*options, id="provider-list")
+                with VerticalScroll(id="provider-form"):
+                    yield Static("供应商 ID", classes="field-label")
+                    yield Input(id="prov-id", placeholder="例如 my-relay")
+                    yield Static("显示名称", classes="field-label")
+                    yield Input(id="prov-name", placeholder="例如 我的中转站")
+                    yield Static("协议类型", classes="field-label")
+                    yield Select(
+                        [
+                            ("OpenAI 兼容", "openai"),
+                            ("Anthropic", "anthropic"),
+                            ("Google Gemini", "gemini"),
+                            ("OpenRouter", "openrouter"),
+                            ("LiteLLM 原生", "litellm"),
+                        ],
+                        value="openai",
+                        allow_blank=False,
+                        id="prov-protocol",
+                    )
+                    yield Static("Base URL（官方默认可留空）", classes="field-label")
+                    yield Input(id="prov-base-url", placeholder="https://api.example.com/v1")
+                    yield Static("API Key（支持 ${ENV_VAR}）", classes="field-label")
+                    yield Input(id="prov-api-key", password=True, placeholder="sk-... 或 ${API_KEY}")
+                    yield Static("默认模型 ID", classes="field-label")
+                    yield Input(id="prov-model", placeholder="例如 deepseek-chat")
+                    yield Static("", id="prov-error")
+            with Horizontal(id="provider-actions"):
+                yield Button("保存并切换", id="provider-apply", variant="success")
+                yield Button("删除", id="provider-delete", variant="error")
+                yield Button("取消 (Esc)", id="provider-cancel")
+
+    def on_mount(self) -> None:
+        option_list = self.query_one("#provider-list", OptionList)
+        keys = [*self._providers.keys(), "__custom__"]
+        idx = keys.index(self._selected_id) if self._selected_id in keys else 0
+        option_list.highlighted = idx
+        self._load_selection(self._selected_id)
+
+    def _load_selection(self, pid: str) -> None:
+        self._selected_id = pid
+        id_input = self.query_one("#prov-id", Input)
+        name_input = self.query_one("#prov-name", Input)
+        proto_select = self.query_one("#prov-protocol", Select)
+        url_input = self.query_one("#prov-base-url", Input)
+        key_input = self.query_one("#prov-api-key", Input)
+        model_input = self.query_one("#prov-model", Input)
+        del_btn = self.query_one("#provider-delete", Button)
+        self.query_one("#prov-error", Static).update("")
+
+        if pid == "__custom__" or pid not in self._providers:
+            self._selected_api_key_env = ""
+            id_input.disabled = False
+            id_input.value = ""
+            name_input.value = ""
+            proto_select.value = "openai"
+            url_input.value = ""
+            key_input.value = ""
+            key_input.placeholder = "sk-... 或 ${API_KEY}"
+            model_input.value = ""
+            del_btn.disabled = True
+            return
+
+        cfg, saved = self._providers[pid]
+        self._selected_api_key_env = cfg.api_key_env
+        id_input.disabled = True
+        id_input.value = pid
+        name_input.value = cfg.name
+        proto_select.value = cfg.protocol
+        url_input.value = cfg.base_url
+        key_input.value = cfg.api_key
+        key_input.placeholder = f"留空则读取 ${cfg.api_key_env}" if cfg.api_key_env else "sk-... 或 ${API_KEY}"
+        model_input.value = cfg.model
+        del_btn.disabled = not saved
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option.id:
+            self._load_selection(event.option.id)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option.id:
+            self._load_selection(event.option.id)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "provider-cancel":
+            self.dismiss(None)
+            return
+        if event.button.id == "provider-delete":
+            if self._selected_id and self._selected_id != "__custom__":
+                self.dismiss({"action": "delete", "id": self._selected_id})
+            return
+        if event.button.id == "provider-apply":
+            pid = self.query_one("#prov-id", Input).value.strip()
+            model = self.query_one("#prov-model", Input).value.strip()
+            if not pid:
+                self.query_one("#prov-error", Static).update("请填写供应商 ID")
+                return
+            if not model:
+                self.query_one("#prov-error", Static).update("请填写默认模型 ID")
+                return
+            self.dismiss(
+                {
+                    "action": "apply",
+                    "id": pid,
+                    "name": self.query_one("#prov-name", Input).value.strip() or pid,
+                    "protocol": str(self.query_one("#prov-protocol", Select).value or "openai"),
+                    "base_url": self.query_one("#prov-base-url", Input).value.strip(),
+                    "api_key": self.query_one("#prov-api-key", Input).value.strip(),
+                    "api_key_env": self._selected_api_key_env,
+                    "model": model,
+                }
+            )
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class MiniTuiApp(App[None]):
@@ -544,21 +759,27 @@ class MiniTuiApp(App[None]):
                 yield Static("❯", id="input-prompt")
                 yield ChatInput(id="chat-input")
             yield Static(
-                "Enter 发送 · Ctrl+J 换行 · 点击工具展开/收起 · /y 自动 · /c 确认 · /exit 退出",
+                "Enter 发送 · Ctrl+J 换行 · 点击工具展开/收起 · /provider 切换供应商 · /y 自动 · /c 确认 · /exit 退出",
                 id="hint-bar",
                 markup=False,
             )
 
     def _format_top_bar(self) -> str:
-        model_name = getattr(getattr(self.agent.model, "config", None), "model_name", "") or "model"
-        cwd = os.getcwd()
-        home = str(Path.home())
-        if cwd.startswith(home):
-            cwd = "~" + cwd[len(home) :]
+        cfg = getattr(self.agent.model, "config", None)
+        model_name = getattr(cfg, "model_name", "") or "model"
+        provider_id = getattr(cfg, "provider_id", "") or ""
+        model_display = f"{provider_id} / {model_name}" if provider_id else model_name
+        cwd_path = Path.cwd()
+        home_path = Path.home()
+        try:
+            rel = cwd_path.relative_to(home_path)
+            cwd = "~" if str(rel) == "." else f"~/{rel.as_posix()}"
+        except ValueError:
+            cwd = str(cwd_path)
         mode = self.agent.config.mode
         mode_text = f"[#4ade80]{mode}[/]" if mode == "yolo" else f"[#fbbf24]{mode}[/]"
         return (
-            f"[bold #d97757]◆ mini[/]  [#52525b]│[/]  [#a1a1aa]{escape(model_name)}[/]  "
+            f"[bold #d97757]◆ mini[/]  [#52525b]│[/]  [#a1a1aa]{escape(model_display)}[/]  "
             f"[#52525b]·[/]  [#71717a]{escape(cwd)}[/]  [#52525b]·[/]  {mode_text}  "
             f"[#52525b]·[/]  [#71717a]${self.agent.cost:.2f}[/]"
         )
@@ -775,8 +996,41 @@ class MiniTuiApp(App[None]):
         if text == "/h":
             chat_input.clear()
             self.add_system_note(
-                "可用命令：/y 自动模式 · /c 确认模式 · /exit 退出 · Ctrl+J 换行 · 点击工具卡片展开/收起"
+                "可用命令：/provider (或 /p) 选择/自定义供应商 · /model <名称> 切换模型 · /y 自动模式 · /c 确认模式 · /exit 退出"
             )
+            return
+        if text in {"/provider", "/p", "/model"}:
+            chat_input.clear()
+            if self._busy:
+                self.add_system_note("Agent 正在处理中，请稍候再切换供应商...")
+                return
+            self.push_screen(ProviderModal(), self._on_provider_modal_result)
+            return
+        if text.startswith("/provider ") or text.startswith("/p "):
+            chat_input.clear()
+            if self._busy:
+                self.add_system_note("Agent 正在处理中，请稍候再切换供应商...")
+                return
+            target_id = text.split(None, 1)[1].strip()
+            try:
+                summary = self.agent.switch_provider(target_id)
+                self.refresh_top_bar()
+                self.add_system_note(f"已切换供应商: {summary}")
+            except Exception as e:
+                self.add_system_note(f"切换供应商失败: {e}", error=True)
+            return
+        if text.startswith("/model "):
+            chat_input.clear()
+            if self._busy:
+                self.add_system_note("Agent 正在处理中，请稍候再切换模型...")
+                return
+            target_model = text.split(None, 1)[1].strip()
+            try:
+                summary = self.agent.switch_model(target_model)
+                self.refresh_top_bar()
+                self.add_system_note(f"已切换模型: {summary}")
+            except Exception as e:
+                self.add_system_note(f"切换模型失败: {e}", error=True)
             return
         if self._busy:
             self.add_system_note("Agent 正在处理中，请稍候...")
@@ -787,6 +1041,39 @@ class MiniTuiApp(App[None]):
         self._scroll_to_bottom()
         self.set_busy(True, "思考中...")
         self.agent._input_queue.put(text)
+
+    def _on_provider_modal_result(self, result: dict[str, Any] | None) -> None:
+        self.query_one("#chat-input", ChatInput).focus()
+        if not result:
+            return
+        action = result.get("action")
+        if action == "delete":
+            from minisweagent.config.providers import remove_provider
+
+            try:
+                remove_provider(result["id"])
+                self.add_system_note(f"已删除供应商: {result['id']}")
+            except Exception as e:
+                self.add_system_note(f"删除失败: {e}", error=True)
+            return
+        if action == "apply":
+            from minisweagent.config.providers import ProviderConfig, upsert_provider
+
+            try:
+                cfg = ProviderConfig(
+                    name=result["name"],
+                    protocol=result["protocol"],
+                    base_url=result["base_url"],
+                    api_key=result["api_key"],
+                    api_key_env=result.get("api_key_env", ""),
+                    model=result["model"],
+                )
+                upsert_provider(result["id"], cfg, activate=True)
+                summary = self.agent.switch_provider(result["id"], model=result["model"])
+                self.refresh_top_bar()
+                self.add_system_note(f"已保存并切换供应商: {summary}")
+            except Exception as e:
+                self.add_system_note(f"切换供应商失败: {e}", error=True)
 
     def action_quit_app(self) -> None:
         self.agent._input_queue.put(None)
@@ -811,8 +1098,17 @@ class LazyModel:
     ) -> None:
         from minisweagent.models import get_model_name
 
-        model_name = get_model_name(config=model_config)
-        self.config = SimpleNamespace(model_name=model_name)
+        try:
+            model_name = get_model_name(config=model_config)
+        except ValueError:
+            model_name = "未配置 · 输入 /provider"
+        provider_id = str(model_config.get("provider") or "")
+        if not provider_id:
+            from minisweagent.config.providers import get_active_provider
+
+            if resolved := get_active_provider():
+                provider_id = resolved[0]
+        self.config = SimpleNamespace(model_name=model_name, provider_id=provider_id)
         self._model_config = model_config
         self._loader = loader
         self._model: Any = None
@@ -849,7 +1145,13 @@ class LazyModel:
 class TuiAgent(DefaultAgent):
     """DefaultAgent subclass driving a Textual TUI instead of plain stdout."""
 
-    def __init__(self, *args: Any, config_class: type = TuiAgentConfig, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        config_class: type = TuiAgentConfig,
+        model_factory: Callable[[dict[str, Any]], Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, config_class=config_class, **kwargs)
         self._app: MiniTuiApp | None = None
         self._input_queue: queue.Queue[str | None] = queue.Queue()
@@ -857,6 +1159,58 @@ class TuiAgent(DefaultAgent):
         self._empty_submit_retries = 0
         self._streamed_turn = False
         self._tool_registry = create_tool_registry(self.config.tools)
+        self._model_factory = model_factory
+        self._base_model_config: dict[str, Any] = dict(getattr(self.model, "_model_config", {}) or {})
+
+    def _build_base_model_config(self) -> dict[str, Any]:
+        if self._base_model_config:
+            base = dict(self._base_model_config)
+        else:
+            cfg = getattr(self.model, "config", None)
+            base = cfg.model_dump() if hasattr(cfg, "model_dump") else {}
+        base.pop("model_name", None)
+        base.pop("provider_id", None)
+        base.pop("provider", None)
+        if isinstance(base.get("model_kwargs"), dict):
+            mk = dict(base["model_kwargs"])
+            mk.pop("api_base", None)
+            mk.pop("api_key", None)
+            mk.pop("extra_headers", None)
+            base["model_kwargs"] = mk
+        return base
+
+    def _instantiate_model(self, model_cfg: dict[str, Any]) -> Any:
+        if self._model_factory is not None:
+            return self._model_factory(model_cfg)
+        from minisweagent.models import get_model
+
+        return get_model(config=model_cfg)
+
+    def switch_provider(self, provider_id: str, *, model: str | None = None) -> str:
+        """Persist active provider and hot-swap self.model for subsequent turns."""
+        from minisweagent.config.providers import build_model_config_from_provider, set_active_provider
+
+        settings = set_active_provider(provider_id, model=model)
+        pcfg = settings.providers[provider_id]
+        new_cfg = build_model_config_from_provider(
+            provider_id,
+            pcfg,
+            base_config=self._build_base_model_config(),
+            model_override=model,
+        )
+        self.model = self._instantiate_model(new_cfg)
+        return f"{provider_id} / {new_cfg.get('model_name', pcfg.model)}"
+
+    def switch_model(self, model_name: str) -> str:
+        """Hot-swap the current model (updating active provider if one is configured)."""
+        from minisweagent.config.providers import get_active_provider
+
+        if resolved := get_active_provider():
+            return self.switch_provider(resolved[0], model=model_name)
+        new_cfg = self._build_base_model_config()
+        new_cfg["model_name"] = model_name
+        self.model = self._instantiate_model(new_cfg)
+        return model_name
 
     def _call_ui(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         if self._app is None:

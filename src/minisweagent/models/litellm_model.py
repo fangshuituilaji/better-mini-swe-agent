@@ -46,6 +46,8 @@ class LitellmModelConfig(BaseModel):
     """Regex to extract multimodal content. Empty string disables multimodal processing."""
     tools: list[str] | None = None
     """Optional list of built-in tool names to expose (defaults to bash-only when None)."""
+    provider_id: str = ""
+    """Optional provider ID resolved from settings.json for display purposes."""
 
 
 class LitellmModel:

@@ -10,7 +10,7 @@ from typing import Any
 import typer
 from rich.console import Console
 
-from minisweagent import global_config_dir
+from minisweagent import __version__, global_config_dir
 from minisweagent.agents import get_agent
 from minisweagent.agents.utils.prompt_user import _multiline_prompt, prompt_session
 from minisweagent.config import builtin_config_dir, get_config_from_spec
@@ -19,7 +19,7 @@ from minisweagent.models import get_model
 from minisweagent.run.utilities.config import configure_if_first_time
 from minisweagent.utils.serialize import UNSET, recursive_merge
 
-DEFAULT_CONFIG_FILE = Path(os.getenv("MSWEA_MINI_CONFIG_PATH", builtin_config_dir / "mini.yaml"))
+DEFAULT_CONFIG_FILE = Path(os.getenv("MSWEA_MINI_CONFIG_PATH", builtin_config_dir / "chat.yaml"))
 DEFAULT_OUTPUT_FILE = global_config_dir / "last_mini_run.traj.json"
 
 
@@ -50,10 +50,17 @@ console = Console(highlight=False)
 app = typer.Typer(rich_markup_mode="rich")
 
 
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"better-mini-swe-agent {__version__}")
+        raise typer.Exit()
+
+
 # fmt: off
 @app.command(help=_HELP_TEXT)
 def main(
     model_name: str | None = typer.Option(None, "-m", "--model", help="Model to use",),
+    provider: str | None = typer.Option(None, "-p", "--provider", help="Model provider ID from ~/.better-mini-swe-agent/settings.json"),
     model_class: str | None = typer.Option(None, "--model-class", help="Model class to use (e.g., 'litellm' or 'minisweagent.models.litellm_model.LitellmModel')", rich_help_panel="Advanced"),
     agent_class: str | None = typer.Option(None, "--agent-class", help="Agent class to use (e.g., 'interactive' or 'minisweagent.agents.interactive.InteractiveAgent')", rich_help_panel="Advanced"),
     environment_class: str | None = typer.Option(None, "--environment-class", help="Environment class to use (e.g., 'local' or 'minisweagent.environments.local.LocalEnvironment')", rich_help_panel="Advanced"),
@@ -63,11 +70,13 @@ def main(
     config_spec: list[str] = typer.Option([str(DEFAULT_CONFIG_FILE)], "-c", "--config", help=_CONFIG_SPEC_HELP_TEXT),
     output: Path | None = typer.Option(DEFAULT_OUTPUT_FILE, "-o", "--output", help="Output trajectory file"),
     exit_immediately: bool = typer.Option(False, "--exit-immediately", help="Exit immediately when the agent wants to finish instead of prompting.", rich_help_panel="Advanced"),
+    version: bool = typer.Option(False, "-v", "--version", callback=_version_callback, is_eager=True, help="Show version and exit."),
 ) -> Any:
     # fmt: on
     configure_if_first_time()
 
     # Build the config from the command line arguments
+    provider_val = provider if isinstance(provider, str) and provider else UNSET
     configs = [get_config_from_spec(spec) for spec in config_spec]
     configs.append({
         "run": {
@@ -83,6 +92,7 @@ def main(
         "model": {
             "model_class": model_class or UNSET,
             "model_name": model_name or UNSET,
+            "provider": provider_val,
         },
         "environment": {
             "environment_class": environment_class or UNSET,

@@ -1,8 +1,9 @@
 import re
 from unittest.mock import patch
 
+from minisweagent.config import builtin_config_dir
 from minisweagent.models.test_models import DeterministicModel, make_output
-from minisweagent.run.mini import DEFAULT_CONFIG_FILE, main
+from minisweagent.run.mini import main
 from tests.conftest import assert_observations_match
 
 
@@ -38,7 +39,7 @@ def test_local_end_to_end(local_test_data):
         mock_model_class.return_value = _make_model_from_fixture(model_responses)
         agent = main(
             model_name="tardis",
-            config_spec=[str(DEFAULT_CONFIG_FILE)],
+            config_spec=[str(builtin_config_dir / "mini.yaml")],
             yolo=True,
             task="Blah blah blah",
             output=None,

@@ -44,10 +44,32 @@ GLOBAL_MODEL_STATS = GlobalModelStats()
 
 def get_model(input_model_name: str | None = None, config: dict | None = None) -> Model:
     """Get an initialized model object from any kind of user input or settings."""
-    resolved_model_name = get_model_name(input_model_name, config)
     if config is None:
         config = {}
     config = copy.deepcopy(config)
+    explicit_provider = config.pop("provider", None)
+
+    from minisweagent.config.providers import build_model_config_from_provider, get_active_provider
+
+    if explicit_provider:
+        resolved = get_active_provider(provider_id=str(explicit_provider))
+        if resolved is None:
+            raise ValueError(
+                f"Unknown provider '{explicit_provider}'. Run `mini-extra provider list` to see available providers."
+            )
+        pid, pcfg = resolved
+        config = build_model_config_from_provider(
+            pid,
+            pcfg,
+            base_config=config,
+            model_override=input_model_name or config.get("model_name"),
+        )
+    elif not input_model_name and not config.get("model_name"):
+        if resolved := get_active_provider():
+            pid, pcfg = resolved
+            config = build_model_config_from_provider(pid, pcfg, base_config=config)
+
+    resolved_model_name = get_model_name(input_model_name, config)
     config["model_name"] = resolved_model_name
 
     model_class = get_model_class(resolved_model_name, config.pop("model_class", ""))
@@ -70,9 +92,18 @@ def get_model_name(input_model_name: str | None = None, config: dict | None = No
         return input_model_name
     if from_config := config.get("model_name"):
         return from_config
+    from minisweagent.config.providers import format_litellm_model_name, get_active_provider
+
+    if explicit_provider := config.get("provider"):
+        if resolved := get_active_provider(provider_id=str(explicit_provider)):
+            if name := format_litellm_model_name(resolved[1]):
+                return name
+    if resolved := get_active_provider():
+        if name := format_litellm_model_name(resolved[1]):
+            return name
     if from_env := os.getenv("MSWEA_MODEL_NAME"):
         return from_env
-    raise ValueError("No default model set. Please run `mini-extra config setup` to set one.")
+    raise ValueError("No default model set. Run `mini-extra provider` or `mini-extra config setup` to set one.")
 
 
 _MODEL_CLASS_MAPPING = {

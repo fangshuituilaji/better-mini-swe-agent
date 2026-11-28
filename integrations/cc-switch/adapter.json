@@ -1,0 +1,36 @@
+{
+  "id": "better-mini-swe-agent",
+  "name": "Better Mini SWE Agent",
+  "binaries": ["mini", "better-mini-swe-agent"],
+  "version_command": ["mini", "--version"],
+  "version_regex": "better-mini-swe-agent\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "install": {
+    "unix": "curl -fsSL https://raw.githubusercontent.com/fangshuituilaji/better-mini-swe-agent/main/install.sh | bash",
+    "windows": "irm https://raw.githubusercontent.com/fangshuituilaji/better-mini-swe-agent/main/install.ps1 | iex",
+    "uv": "uv tool install git+https://github.com/fangshuituilaji/better-mini-swe-agent.git"
+  },
+  "config": {
+    "format": "json",
+    "paths": {
+      "darwin": "~/.better-mini-swe-agent/settings.json",
+      "linux": "~/.better-mini-swe-agent/settings.json",
+      "windows": "%USERPROFILE%\\.better-mini-swe-agent\\settings.json"
+    },
+    "env_override": "BETTER_MINI_SETTINGS_PATH",
+    "coexist_mode": true,
+    "patch": {
+      "schema_version": 1,
+      "active_provider": "{{provider_id}}",
+      "providers": {
+        "{{provider_id}}": {
+          "name": "{{provider_name}}",
+          "protocol": "{{protocol}}",
+          "base_url": "{{base_url}}",
+          "api_key": "{{api_key}}",
+          "model": "{{model}}",
+          "models": ["{{model}}"]
+        }
+      }
+    }
+  }
+}
