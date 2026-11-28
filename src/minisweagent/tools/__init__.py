@@ -50,6 +50,8 @@ BUILTIN_TOOLS: dict[str, ToolSpec] = {
     "ocr_file": OCR_FILE_SPEC,
 }
 
+SHELL_TOOL_NAMES: frozenset[str] = frozenset({"bash", "powershell"})
+
 
 def get_platform_bash_spec(platform: str | None = None) -> ToolSpec:
     """Return the platform-isolated bash ToolSpec (Windows vs POSIX)."""
@@ -94,7 +96,7 @@ class ToolRegistry:
         for hook in self._before_hooks:
             if blocked := hook(action, cwd):
                 return blocked
-        if name == "bash":
+        if name in SHELL_TOOL_NAMES:
             if cancel_event is not None and "cancel_event" in inspect.signature(env.execute).parameters:
                 return env.execute(action, cancel_event=cancel_event)
             return env.execute(action)
@@ -116,7 +118,7 @@ def create_tool_registry(tool_names: list[str] | None = None, *, platform: str |
     """Build a ToolRegistry from built-in tool names (defaults to ['bash'])."""
     registry = ToolRegistry()
     for name in tool_names or ["bash"]:
-        if name == "bash":
+        if name in SHELL_TOOL_NAMES:
             registry.register(get_platform_bash_spec(platform))
             continue
         if name not in BUILTIN_TOOLS:
@@ -128,6 +130,7 @@ def create_tool_registry(tool_names: list[str] | None = None, *, platform: str |
 __all__ = [
     "BASH_TOOL_SPEC",
     "BUILTIN_TOOLS",
+    "SHELL_TOOL_NAMES",
     "ToolRegistry",
     "ToolSpec",
     "WINDOWS_BASH_TOOL_SPEC",

@@ -100,8 +100,8 @@ def parse_toolcall_actions(
             )
         if allowed_tools is None:
             actions.append({"command": args["command"], "tool_call_id": tool_call.id})
-        elif tool_name == "bash":
-            actions.append({"tool_name": "bash", "command": args["command"], "args": args, "tool_call_id": tool_call.id})
+        elif tool_name in ("bash", "powershell"):
+            actions.append({"tool_name": tool_name, "command": args["command"], "args": args, "tool_call_id": tool_call.id})
         else:
             actions.append({"tool_name": tool_name, "args": args, "tool_call_id": tool_call.id})
     return actions

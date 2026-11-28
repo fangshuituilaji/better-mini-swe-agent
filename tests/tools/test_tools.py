@@ -223,3 +223,39 @@ def test_observation_preserves_chinese_without_unicode_escape():
     assert "01_文献综述" in content
     assert "基于物理信息" in content
     assert "\\u6587" not in content
+
+
+def test_powershell_tool_parse_and_registry_execute(tmp_path):
+    from types import SimpleNamespace
+
+    from minisweagent.models.utils.actions_toolcall import parse_toolcall_actions
+    from minisweagent.tools import create_tool_registry
+
+    win_reg = create_tool_registry(["bash"], platform="win32")
+    tc = SimpleNamespace(
+        id="ps_1",
+        function=SimpleNamespace(name="powershell", arguments='{"command": "Write-Output ok", "cwd": "."}'),
+    )
+    actions = parse_toolcall_actions([tc], format_error_template="{{ error }}", allowed_tools=win_reg.allowed_tools())
+    assert actions == [
+        {
+            "tool_name": "powershell",
+            "command": "Write-Output ok",
+            "args": {"command": "Write-Output ok", "cwd": "."},
+            "tool_call_id": "ps_1",
+        }
+    ]
+
+    class FakeEnv:
+        def __init__(self, cwd):
+            self.config = SimpleNamespace(cwd=str(cwd))
+            self.seen = None
+
+        def execute(self, action, cancel_event=None):
+            self.seen = action
+            return {"output": "ok\n", "returncode": 0, "exception_info": ""}
+
+    env = FakeEnv(tmp_path)
+    res = win_reg.execute(actions[0], env=env)
+    assert res["returncode"] == 0
+    assert env.seen["command"] == "Write-Output ok"

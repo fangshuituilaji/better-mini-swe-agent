@@ -31,7 +31,7 @@ from textual.widgets.option_list import Option
 from minisweagent.agents.compaction import compact_messages, format_context_usage, should_compact
 from minisweagent.agents.default import AgentConfig, DefaultAgent
 from minisweagent.exceptions import LimitsExceeded, Submitted, TimeExceeded, UserInterruption
-from minisweagent.tools import create_tool_registry
+from minisweagent.tools import SHELL_TOOL_NAMES, create_tool_registry
 
 _tui_active = False
 
@@ -72,11 +72,12 @@ class TuiAgentConfig(AgentConfig):
 def _is_completion_command(command: str) -> bool:
     """Return True if command is the standalone task-completion sentinel."""
     stripped = command.strip()
-    return stripped in (
-        "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
-        "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'",
-        'echo "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"',
-    )
+    lower = stripped.lower()
+    for prefix in ("echo ", "write-output "):
+        if lower.startswith(prefix):
+            arg = stripped[len(prefix) :].strip().strip("'\"")
+            return arg == "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+    return False
 
 
 def _extract_assistant_text(message: dict) -> str:
@@ -1933,7 +1934,7 @@ class TuiAgent(DefaultAgent):
     def _should_ask_confirmation(self, action: dict[str, Any]) -> bool:
         tool_name = action.get("tool_name") or "bash"
         cmd = action.get("command", "")
-        if tool_name == "bash" and _is_completion_command(cmd):
+        if tool_name in SHELL_TOOL_NAMES and _is_completion_command(cmd):
             return False
         spec = self._tool_registry.get(tool_name)
         if spec and spec.read_only:
@@ -1961,7 +1962,7 @@ class TuiAgent(DefaultAgent):
                 cmd = action.get("command", "")
                 args = action.get("args") if isinstance(action.get("args"), dict) else {"command": cmd}
                 spec = self._tool_registry.get(tool_name)
-                if tool_name == "bash" and _is_completion_command(cmd):
+                if tool_name in SHELL_TOOL_NAMES and _is_completion_command(cmd):
                     last_card = None
                 else:
                     label = spec.display_label() if spec else tool_name
@@ -1996,7 +1997,11 @@ class TuiAgent(DefaultAgent):
                                 "extra": {"interrupt_type": "UserRejection"},
                             }
                         )
-                self._call_ui(self._app.set_busy, True, "执行中..." if tool_name != "bash" else "执行命令中...")
+                self._call_ui(
+                    self._app.set_busy,
+                    True,
+                    "执行命令中..." if tool_name in SHELL_TOOL_NAMES else "执行中...",
+                )
                 try:
                     out = self._tool_registry.execute(action, env=self.env, cancel_event=self._interrupt_event)
                 except UserInterruption as ue:
@@ -2041,14 +2046,18 @@ class TuiAgent(DefaultAgent):
                 self._empty_submit_retries += 1
                 if last_card is not None:
                     self._call_ui(self._app.remove_tool_card, last_card)
+                submit_cmd = (
+                    "Write-Output COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                    if self._tool_registry.get("powershell") is not None
+                    else "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                )
                 raise UserInterruption(
                     {
                         "role": "user",
                         "content": (
-                            "You ran `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` with an empty response text, "
+                            f"You ran `{submit_cmd}` with an empty response text, "
                             "so the user saw no answer. Write your complete final answer in the assistant "
-                            "response text (not only in reasoning) AND run "
-                            "`echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` again."
+                            f"response text (not only in reasoning) AND run `{submit_cmd}` again."
                         ),
                         "extra": {"interrupt_type": "EmptySubmissionRetry"},
                     }

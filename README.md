@@ -11,18 +11,20 @@
 ## 核心特性
 
 - **类 Claude Code 风格 TUI（默认入口 `mini`）**：
-  - 3A 等距排版与用户 / 助手胶囊层级，支持思考过程与正文双路流式输出
+  - 3A 等距排版与用户 / 助手胶囊层级，支持思考过程与正文双路流式输出、实时上下文用量显示
   - 可折叠思考卡片（`ThinkingCard`）与工具状态卡片（`ToolCallCard`，专属图标 + 耗时/行数统计）
+  - 执行中支持即时打断（`Esc` / 忙碌时 `Ctrl+C` / `/stop`）或直接发消息插话转向；支持 `/compact`、`/new`、`/models`
   - 向上浏览时自动锁定滚动并显示「回到底部」提示按钮；模型后台懒加载，秒开界面
-- **7 大内置互补工具**：
-  - Shell 执行：`bash`
-  - 本地文件三件套：`read_file`、`edit_file`、`write_file`
+- **9 大内置互补工具**：
+  - Shell 执行：macOS / Linux 使用 `bash`，Windows 独立使用 `powershell`（均支持 `cwd` 参数；工具输出保留 UTF-8 中文不转义）
+  - 本地文件与搜索：`list_dir`、`grep_files`、`read_file`、`edit_file`、`write_file`（纯 Python 原生支持中文路径与空格路径）
   - DeepSeek 原生工具三件套：`web_search`、`web_fetch`、`ocr_file`
-- **多供应商与本地网关配置（`~/.better-mini-swe-agent/settings.json`）**：
+- **多供应商与 Magpie 自动发现（`~/.better-mini-swe-agent/settings.json`）**：
+  - 自动只读发现本机 Magpie 配置（`~/.config/magpie` / `%APPDATA%\magpie` / `$MAGPIE_CONFIG_DIR`），支持本地网关与 `magpie:<id>` 直连（不复制明文 API Key），未单独配置时可零配置直接调用
   - 内置 11 个开箱即用预设：`deepseek`、`openai`、`anthropic`、`gemini`、`openrouter`、`kimi`、`zhipu`、`minimax`、`magpie`、`cc-switch`、`ollama`
   - 支持任意自定义 OpenAI / Anthropic / Gemini / OpenRouter / LiteLLM 协议中转站与私有端点
-  - 支持 CLI（`mini-extra provider` / `mini-extra tools`）与 TUI 内 `/provider`、`/model`、`/tools` 弹窗实时热切换
-- **全平台兼容**：支持 macOS、Linux 与 Windows（含 PowerShell 安装脚本、Windows `cmd.exe` 工具提示与 `PYTHONUTF8=1`）。
+  - 支持 CLI（`mini-extra provider` / `mini-extra tools`）与 TUI 内 `/provider`（含模型快速选择）、`/models`、`/model`、`/tools` 实时热切换
+- **全平台兼容与隔离**：macOS / Linux 使用 `bash` 与 POSIX 提示词；Windows 独立使用 `powershell`（`-EncodedCommand` UTF-16LE Base64 + UTF-8）与 Windows 专属 PowerShell 系统提示词。
 
 ---
 
@@ -65,9 +67,10 @@ uv sync --extra dev
 在终端里查看预设与本地网关，或直接添加自定义供应商：
 
 ```bash
-mini-extra provider list                # 查看所有预设、网关与当前激活项
+mini-extra provider list                # 查看所有预设、Magpie 自动发现项与当前激活项
+mini-extra provider magpie              # 查看本机 Magpie 配置、网关状态与可用模型
 mini-extra provider use deepseek        # 启用内置预设
-mini-extra provider use magpie          # 接入 Magpie 本地网关 (127.0.0.1:3425/v1)
+mini-extra provider use magpie          # 接入 Magpie 本地网关（自动识别端口与模型）
 mini-extra provider add                 # 交互式添加自定义供应商 / 中转站
 mini-extra provider path                # 打印 settings.json 路径
 ```
@@ -84,12 +87,15 @@ mini -c mini.yaml                       # 如需旧版经典 CLI，可显式指�
 
 | 命令 / 按键 | 说明 |
 | --- | --- |
-| `/provider` 或 `/p` | 打开供应商管理弹窗（选择预设、接入网关、自定义/删除供应商） |
-| `/tools` | 打开工具 API 配置弹窗（配置 DeepSeek Search / Fetch / OCR 密钥与地址） |
+| `/provider` 或 `/p` | 打开供应商管理弹窗（选择预设、接入 Magpie、快速选择模型、自定义/删除） |
+| `/models` | 查看当前供应商（含 Magpie）可用模型列表与上下文窗口 |
 | `/model <名称>` | 快速热切换当前供应商的模型 |
+| `/tools` | 打开工具 API 配置弹窗（配置 DeepSeek Search / Fetch / OCR 密钥与地址） |
+| `/compact` / `/new` | 手动压缩上下文历史 / 开启新会话 |
+| `/stop` 或 `Esc` | 忙碌时立即中断当前模型或命令执行；执行中直接发消息可插话转向 |
 | `/y` / `/c` | 切换 `yolo`（自动执行）/ `confirm`（执行前确认）模式 |
 | `/h` | 查看帮助提示 |
-| `/exit` 或 `Ctrl+D` | 退出应用 |
+| `/exit` 或 `Ctrl+D` | 退出应用（`Ctrl+C` 在忙碌时优先中断执行，空闲时退出） |
 | `Enter` / `Shift+Enter` | 发送消息 / 插入换行 |
 
 ---

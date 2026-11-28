@@ -73,9 +73,45 @@ def test_platform_isolation_between_posix_and_windows():
     assert posix_reg.get("bash").label == "Bash"
     assert posix_reg.get("bash").icon == "⚡"
     assert "cwd" in posix_reg.get("bash").schema["function"]["parameters"]["properties"]
-    assert win_reg.get("bash").label == "PowerShell"
-    assert win_reg.get("bash").icon == "🪟"
-    assert "cwd" in win_reg.get("bash").schema["function"]["parameters"]["properties"]
+    assert win_reg.get("bash") is None
+    ps_spec = win_reg.get("powershell")
+    assert ps_spec is not None
+    assert ps_spec.label == "PowerShell"
+    assert ps_spec.icon == "🪟"
+    assert ps_spec.schema["function"]["name"] == "powershell"
+    assert "cwd" in ps_spec.schema["function"]["parameters"]["properties"]
+
+
+def test_chat_yaml_prompt_isolation_windows_vs_posix():
+    from pathlib import Path
+
+    import yaml
+    from jinja2 import StrictUndefined, Template
+
+    cfg = yaml.safe_load((Path(__file__).resolve().parents[2] / "src/minisweagent/config/chat.yaml").read_text("utf-8"))
+    sys_tmpl = cfg["agent"]["system_template"]
+    err_tmpl = cfg["model"]["format_error_template"]
+
+    win_sys = Template(sys_tmpl, undefined=StrictUndefined).render(
+        system="Windows", release="11", version="10.0.22631", machine="AMD64"
+    )
+    assert "powershell" in win_sys
+    assert "Write-Output COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" in win_sys
+    assert "bash" not in win_sys.lower()
+
+    win_err = Template(err_tmpl, undefined=StrictUndefined).render(
+        error="bad call", shell_tool="powershell", has_tool_calls=True, finish_reason="stop"
+    )
+    assert "`powershell`" in win_err
+    assert "Write-Output COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" in win_err
+    assert "bash" not in win_err.lower()
+
+    mac_sys = Template(sys_tmpl, undefined=StrictUndefined).render(
+        system="Darwin", release="24.0.0", version="Darwin Kernel", machine="arm64"
+    )
+    assert "bash" in mac_sys
+    assert "sed -i ''" in mac_sys
+    assert "powershell" not in mac_sys.lower()
 
 
 def test_windows_check_finished_strips_bom_and_crlf():

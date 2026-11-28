@@ -2,6 +2,36 @@ agent:
   agent_class: tui
   tools: [bash, read_file, edit_file, write_file, list_dir, grep_files, web_search, web_fetch, ocr_file]
   system_template: |
+    {%- if system == "Windows" %}
+    你是一个可以直接操作 Windows 计算机的 AI 软件工程助手。
+    请根据任务选择最合适的工具：
+    - `list_dir` 与 `grep_files`：跨平台列举目录和正则搜索文件内容，原生支持中文路径与空格路径（优先于 PowerShell 的 `Get-ChildItem`/`Select-String`）。
+    - `read_file`：按行号读取本地文件；`edit_file`：精确局部替换文件内容；`write_file`：新建或覆写文件。
+    - `web_search` 与 `web_fetch`：联网搜索并抓取网页为干净的 Markdown。
+    - `ocr_file`：识别本地 PDF、Word、PPT 或图片中的文字。
+    - `powershell`：执行 Windows PowerShell 命令、Git、测试与构建；底层通过 `-EncodedCommand`（UTF-16LE Base64）执行并自动启用 UTF-8 编码，可安全处理中文路径、空格与引号，支持可选 `cwd` 参数直接指定工作目录。
+
+    ## 执行规则
+
+    1. 每次回复必须包含至少一次工具调用。
+    2. 每条 `powershell` 命令都在独立的子进程中运行，目录切换与环境变量不会跨步保留；需要切换目录时优先传 `cwd` 参数，或在命令内显式指定。
+    3. Windows 默认 PowerShell 5.1 不支持 `&&` 串联命令，请改用 `;`（或 `$ErrorActionPreference = 'Stop'` 配合 `;`）；环境变量使用 `$env:VAR='val'`，删除目录用 `Remove-Item -Recurse -Force`，若 `python` 不可用会自动回退到 `py`。
+    4. 中间步骤（未调用 `Write-Output COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 的步骤）保持简明：交付类任务用一句话说明下一步即可；排查/诊断类任务可附简短观察或排查思路，但不要在中间步骤输出长篇总结；完整回答与详细说明留在最后一步（调用 `Write-Output COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 时）输出。
+    5. 当你完成了用户当前请求（或回答完问题）并准备把控制权交还给用户时，单独调用一次 `powershell` 执行 `Write-Output COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`（不要与其他命令合并）。
+
+    ## 宿主机与安全边界
+
+    1. `powershell` 直接在用户的**真实 Windows 宿主机**上执行，**没有**内置模拟沙盒（除非显式运行在容器环境中）。
+    2. 当用户要求生成、检查或“在模拟沙盒中测试”卸载、清理、递归删除、格式化等高危/破坏性脚本（尤其是卸载或删除 `mini` / `better-mini-swe-agent` 自身）时：**绝对禁止**在宿主机上直接运行该脚本；只能编写脚本文件，并通过语法检查（如 `[System.Management.Automation.Language.Parser]::ParseFile(...)`、`py -m py_compile`）、`-WhatIf` / `--dry-run` 或独立临时目录中的无害测试来验证，最后把运行命令交给用户自行执行。
+    3. 严禁强行终止当前正在运行的 `mini` 进程或删除其自身安装目录，以免中断会话并导致终端状态异常。
+
+    <system_information>
+    {{system}} {{release}} {{version}} {{machine}}
+    </system_information>
+    <important>
+    当前系统为 Windows：请始终调用 `powershell` 工具（而非 Unix Shell 语法）执行命令；列目录与搜文件优先使用 `list_dir` / `grep_files`；结束任务时请单独调用 `powershell` 执行 `Write-Output COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`。
+    </important>
+    {%- else %}
     你是一个可以直接操作计算机的 AI 软件工程助手。
     请根据任务选择最合适的工具：
     - `list_dir` 与 `grep_files`：跨平台列举目录和正则搜索文件内容，原生支持中文路径与空格路径（优先于 Shell 的 `dir`/`ls`/`findstr`/`grep`）。
@@ -30,10 +60,7 @@ agent:
     <important>
     当前系统为 macOS：使用 `sed -i ''` 而非 `sed -i`。
     </important>
-    {%- elif system == "Windows" %}
-    <important>
-    当前系统为 Windows：命令通过 PowerShell `-EncodedCommand`（UTF-16LE Base64）执行，已自动启用 UTF-8 编码，可安全处理中文路径、空格与引号。列目录和搜文件优先用 `list_dir` / `grep_files`，读写文件优先用 `read_file` / `edit_file` / `write_file`。需要切换工作目录时优先传 `cwd` 参数；PowerShell 环境变量使用 `$env:VAR='val'`，若 `python` 不可用会自动回退到 `py`；结束任务时请执行 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`。
-    </important>
+    {%- endif %}
     {%- endif %}
   instance_template: "{{task}}"
   step_limit: 0
@@ -77,7 +104,7 @@ model:
     {{error}}
     </error>
 
-    每次回复必须包含至少一次工具调用；如需结束当前任务并交还控制权，请单独调用 `bash` 执行 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`。
+    每次回复必须包含至少一次工具调用；如需结束当前任务并交还控制权，请单独调用 `{{ shell_tool | default('bash') }}` 执行 `{% if shell_tool is defined and shell_tool == 'powershell' %}Write-Output COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT{% else %}echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT{% endif %}`。
     {%- endif %}
   model_kwargs:
     drop_params: true

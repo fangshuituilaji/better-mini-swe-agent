@@ -318,10 +318,14 @@ class LitellmModel:
     def _parse_actions(self, response) -> list[dict]:
         """Parse tool calls from the response. Raises FormatError if unknown tool."""
         tool_calls = response.choices[0].message.tool_calls or []
+        shell_tool = "powershell" if "powershell" in (self._allowed_tools or {}) else "bash"
         return parse_toolcall_actions(
             tool_calls,
             format_error_template=self.config.format_error_template,
-            template_kwargs={"finish_reason": response.choices[0].finish_reason},
+            template_kwargs={
+                "finish_reason": response.choices[0].finish_reason,
+                "shell_tool": shell_tool,
+            },
             allowed_tools=self._allowed_tools,
         )
 
