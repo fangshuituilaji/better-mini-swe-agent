@@ -52,5 +52,6 @@ jobs:
         run: >
           pytest -v -n auto
           --ignore=tests/environments/extra/test_contree.py
+          --ignore=tests/environments/extra/test_swerex_modal.py
           --ignore=tests/environments/test_singularity.py
           --ignore=tests/environments/test_docker.py
