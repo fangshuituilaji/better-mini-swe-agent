@@ -123,6 +123,19 @@ def format_toolcall_observation_messages(
         content = _JINJA_ENV.from_string(observation_template).render(
             output=output, **(template_vars or {})
         )
+        raw_extra = dict(output.get("extra") or {})
+        attached_images = raw_extra.pop("attached_images", None)
+        if isinstance(attached_images, list) and attached_images:
+            raw_extra["images"] = [
+                img
+                if isinstance(img, dict)
+                else {
+                    "name": getattr(img, "name", ""),
+                    "mime_type": getattr(img, "mime_type", ""),
+                    "size_bytes": getattr(img, "size_bytes", 0),
+                }
+                for img in attached_images
+            ]
         msg = {
             "content": content,
             "extra": {
@@ -130,7 +143,7 @@ def format_toolcall_observation_messages(
                 "returncode": output.get("returncode"),
                 "timestamp": time.time(),
                 "exception_info": output.get("exception_info"),
-                **output.get("extra", {}),
+                **raw_extra,
             },
         }
         if "tool_call_id" in action:

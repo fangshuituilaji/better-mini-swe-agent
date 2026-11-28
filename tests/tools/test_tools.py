@@ -263,6 +263,9 @@ def test_powershell_tool_parse_and_registry_execute(tmp_path):
 
 def test_read_file_loads_image_as_multimodal_attachment(tmp_path):
     import base64
+    import json
+
+    from minisweagent.models.utils.actions_toolcall import format_toolcall_observation_messages
 
     png_bytes = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
@@ -277,3 +280,16 @@ def test_read_file_loads_image_as_multimodal_attachment(tmp_path):
     assert len(attached) == 1
     assert attached[0].mime_type == "image/png"
     assert attached[0].data_url.startswith("data:image/png;base64,")
+
+    obs = format_toolcall_observation_messages(
+        actions=[{"tool_name": "read_file", "tool_call_id": "rf_img", "args": {"path": "图1.png"}}],
+        outputs=[res],
+        observation_template="{{ output.output }}",
+    )
+    assert "attached_images" not in obs[0]["extra"]
+    assert obs[0]["extra"]["images"][0]["name"] == "图1.png"
+    json.dumps(obs)
+    assert len(res["extra"]["attached_images"]) == 1
+
+    edit_res = BUILTIN_TOOLS["edit_file"].handler({"path": "图1.png", "old_str": "a", "new_str": "b"}, str(tmp_path))
+    assert edit_res["returncode"] == 1

@@ -86,16 +86,7 @@ def _edit_file_handler(args: dict[str, Any], cwd: str) -> dict[str, Any]:
     if target.is_dir():
         return _err(f"Path is a directory, not a file: {target}")
     if is_image_path(target):
-        try:
-            img = load_image_file(target)
-        except Exception as e:
-            return _err(str(e))
-        return {
-            "output": f"[Image loaded: {img.name} ({img.mime_type}, {img.summary()}) — attached for visual inspection]",
-            "returncode": 0,
-            "exception_info": "",
-            "extra": {"attached_images": [img]},
-        }
+        return _err(f"Cannot text-edit image file: {target.name}. Use read_file to inspect images.")
 
     content = target.read_text(encoding="utf-8", errors="replace")
     count = content.count(old_str)

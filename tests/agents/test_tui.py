@@ -1130,6 +1130,7 @@ def test_tui_effort_command_hot_switch_and_top_bar(tmp_path, monkeypatch):
 
 def test_tui_image_paste_command_and_read_file_vision_flow(tmp_path):
     import base64
+    import json
     from types import SimpleNamespace
 
     from textual import events
@@ -1202,6 +1203,7 @@ def test_tui_image_paste_command_and_read_file_vision_flow(tmp_path):
             )
 
     model = VisionModel()
+    traj_path = tmp_path / "traj.json"
     agent = TuiAgent(
         model=model,
         env=LocalEnvironment(cwd=str(tmp_path)),
@@ -1212,6 +1214,7 @@ def test_tui_image_paste_command_and_read_file_vision_flow(tmp_path):
         confirm_exit=True,
         cost_limit=0.0,
         step_limit=0,
+        output_path=traj_path,
     )
     app = MiniTuiApp(agent=agent)
     agent._app = app
@@ -1249,6 +1252,9 @@ def test_tui_image_paste_command_and_read_file_vision_flow(tmp_path):
                 and any(p.get("type") == "image_url" for p in m["content"])
                 for m in second_turn_msgs[2:]
             )
+            assert traj_path.is_file()
+            saved = json.loads(traj_path.read_text(encoding="utf-8"))
+            assert saved["messages"]
 
             chat_input.insert("/exit")
             await pilot.press("enter")
