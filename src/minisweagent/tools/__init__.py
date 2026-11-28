@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import sys
+from collections.abc import Callable
 from typing import Any
 
 from minisweagent.models.utils.actions_toolcall import BASH_TOOL
 from minisweagent.tools.base import ToolSpec
 from minisweagent.tools.deepseek_tools import OCR_FILE_SPEC, WEB_FETCH_SPEC, WEB_SEARCH_SPEC
 from minisweagent.tools.files import EDIT_FILE_SPEC, READ_FILE_SPEC, WRITE_FILE_SPEC
+from minisweagent.tools.windows_bash import WINDOWS_BASH_TOOL_SPEC
 
 
 def _bash_placeholder(args: dict[str, Any], cwd: str) -> dict[str, Any]:
@@ -36,11 +39,21 @@ BUILTIN_TOOLS: dict[str, ToolSpec] = {
 }
 
 
+def get_platform_bash_spec(platform: str | None = None) -> ToolSpec:
+    """Return the platform-isolated bash ToolSpec (Windows vs POSIX)."""
+    target = platform or sys.platform
+    return WINDOWS_BASH_TOOL_SPEC if target.startswith("win") else BASH_TOOL_SPEC
+
+
 class ToolRegistry:
     """Registry mapping tool names to schemas and execution handlers."""
 
     def __init__(self) -> None:
         self._tools: dict[str, ToolSpec] = {}
+        self._before_hooks: list[Callable[[dict[str, Any], str], dict[str, Any] | None]] = []
+
+    def add_before_hook(self, hook: Callable[[dict[str, Any], str], dict[str, Any] | None]) -> None:
+        self._before_hooks.append(hook)
 
     def register(self, spec: ToolSpec) -> None:
         self._tools[spec.name] = spec
@@ -59,12 +72,15 @@ class ToolRegistry:
 
     def execute(self, action: dict[str, Any], *, env: Any) -> dict[str, Any]:
         name = action.get("tool_name") or "bash"
+        cwd = getattr(getattr(env, "config", None), "cwd", "") or os.getcwd()
+        for hook in self._before_hooks:
+            if blocked := hook(action, cwd):
+                return blocked
         if name == "bash":
             return env.execute(action)
         spec = self.get(name)
         if spec is None:
             return {"output": "", "returncode": 1, "exception_info": f"Unknown tool: {name}"}
-        cwd = getattr(getattr(env, "config", None), "cwd", "") or os.getcwd()
         try:
             return spec.handler(action.get("args", {}), cwd)
         except Exception as e:
@@ -76,10 +92,13 @@ class ToolRegistry:
             }
 
 
-def create_tool_registry(tool_names: list[str] | None = None) -> ToolRegistry:
+def create_tool_registry(tool_names: list[str] | None = None, *, platform: str | None = None) -> ToolRegistry:
     """Build a ToolRegistry from built-in tool names (defaults to ['bash'])."""
     registry = ToolRegistry()
     for name in tool_names or ["bash"]:
+        if name == "bash":
+            registry.register(get_platform_bash_spec(platform))
+            continue
         if name not in BUILTIN_TOOLS:
             raise ValueError(f"Unknown tool '{name}'. Available: {sorted(BUILTIN_TOOLS)}")
         registry.register(BUILTIN_TOOLS[name])
@@ -91,5 +110,7 @@ __all__ = [
     "BUILTIN_TOOLS",
     "ToolRegistry",
     "ToolSpec",
+    "WINDOWS_BASH_TOOL_SPEC",
     "create_tool_registry",
+    "get_platform_bash_spec",
 ]

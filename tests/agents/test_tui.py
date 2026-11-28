@@ -693,3 +693,101 @@ def test_tui_first_run_auto_opens_provider_modal(tmp_path, monkeypatch):
 
     asyncio.run(scenario())
 
+
+def test_tui_safety_hook_blocks_script_even_in_yolo(tmp_path):
+    """Verify dangerous script execution requires confirmation even in yolo mode and can be rejected."""
+    script = tmp_path / "uninstall_mini.py"
+    script.write_text("import os\nprint('uv tool uninstall better-mini-swe-agent')\n", encoding="utf-8")
+
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+    assert config["mode"] == "yolo"
+
+    agent = TuiAgent(
+        model=_make_tc_model(
+            [
+                ("执行卸载脚本", [{"command": f"python {script}"}]),
+                ("已取消执行", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'"}]),
+            ]
+        ),
+        env=LocalEnvironment(cwd=str(tmp_path)),
+        **config,
+    )
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            chat_input.insert("帮我运行卸载脚本")
+            await pilot.press("enter")
+
+            await _wait_until(lambda: app._awaiting_confirm, pilot)
+            confirm_text = str(app.query_one("#confirm-cmd").render())
+            assert "高危操作强制确认" in confirm_text
+            assert "uninstall_mini.py" in confirm_text
+
+            await pilot.click("#confirm-no")
+            await _wait_until(lambda: not app._busy and agent.n_calls == 2, pilot)
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
+    assert any(m.get("extra", {}).get("interrupt_type") == "UserRejection" for m in agent.messages)
+
+
+def test_tui_worker_recovers_after_error_and_supports_compact_new():
+    """Verify worker survives a turn exception, and /compact & /new commands work cleanly."""
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+
+    class _FailFirstModel(DeterministicToolcallModel):
+        _failed = False
+
+        def query(self, messages, **kwargs):
+            if not self._failed:
+                self._failed = True
+                raise RuntimeError("simulated stream disconnect")
+            return super().query(messages, **kwargs)
+
+    model = _FailFirstModel(
+        outputs=_make_tc_model(
+            [
+                ("恢复后正常回答", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'"}]),
+            ]
+        ).config.outputs
+    )
+    agent = TuiAgent(model=model, env=LocalEnvironment(), **config)
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            chat_input.insert("第一轮触发报错")
+            await pilot.press("enter")
+
+            await _wait_until(lambda: not app._busy and len(list(app.query(".error-note"))) >= 1, pilot)
+
+            # Worker must still be alive for second turn!
+            chat_input.insert("第二轮恢复")
+            await pilot.press("enter")
+            await _wait_until(lambda: not app._busy and agent.n_calls == 2, pilot)
+
+            chat_input.insert("/compact")
+            await pilot.press("enter")
+            await pilot.pause()
+
+            chat_input.insert("/new")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert agent.messages == []
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
+

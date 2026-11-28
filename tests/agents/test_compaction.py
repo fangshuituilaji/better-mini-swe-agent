@@ -1,0 +1,42 @@
+"""Tests for token-threshold context compaction."""
+
+from minisweagent.agents.compaction import compact_messages, estimate_messages_tokens, should_compact
+
+
+def test_estimate_and_should_compact():
+    msgs = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1", "extra": {"usage": {"total_tokens": 1000}}},
+        {"role": "user", "content": "x" * 300},
+    ]
+    est = estimate_messages_tokens(msgs)
+    assert est >= 1100
+    assert not should_compact(msgs, model_name="gpt-4o", context_window=128_000)
+
+    long_msgs = [{"role": "system", "content": "sys"}] + [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": "y" * 2000} for i in range(10)
+    ]
+    assert should_compact(long_msgs, model_name="gpt-4o", reserve_tokens=2000, context_window=6000)
+
+
+def test_compact_preserves_system_and_tool_call_pairs():
+    msgs = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "step 1"},
+        {"role": "assistant", "content": "ans 1"},
+        {"role": "user", "content": "step 2"},
+        {"role": "assistant", "content": "ans 2"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "tool out"},
+        {"role": "user", "content": "latest"},
+    ]
+    compacted, summary = compact_messages(msgs, model=None, keep_recent=2)
+    assert summary
+    assert compacted[0]["role"] == "system"
+    assert compacted[1]["extra"]["compaction"] is True
+    # Ensure tool_calls assistant message and its tool response are kept together
+    roles = [m["role"] for m in compacted]
+    assert "tool" in roles
+    tool_idx = roles.index("tool")
+    assert compacted[tool_idx - 1].get("tool_calls")

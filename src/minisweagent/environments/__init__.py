@@ -2,6 +2,7 @@
 
 import copy
 import importlib
+import sys
 
 from minisweagent import Environment
 
@@ -9,6 +10,8 @@ _ENVIRONMENT_MAPPING = {
     "docker": "minisweagent.environments.docker.DockerEnvironment",
     "singularity": "minisweagent.environments.singularity.SingularityEnvironment",
     "local": "minisweagent.environments.local.LocalEnvironment",
+    "posix_local": "minisweagent.environments.local.LocalEnvironment",
+    "windows_local": "minisweagent.environments.windows_local.WindowsLocalEnvironment",
     "swerex_docker": "minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment",
     "swerex_modal": "minisweagent.environments.extra.swerex_modal.SwerexModalEnvironment",
     "bubblewrap": "minisweagent.environments.extra.bubblewrap.BubblewrapEnvironment",
@@ -16,7 +19,10 @@ _ENVIRONMENT_MAPPING = {
 }
 
 
-def get_environment_class(spec: str) -> type[Environment]:
+def get_environment_class(spec: str, *, platform: str | None = None) -> type[Environment]:
+    target_platform = platform or sys.platform
+    if spec == "local" and target_platform.startswith("win"):
+        spec = "windows_local"
     full_path = _ENVIRONMENT_MAPPING.get(spec, spec)
     try:
         module_name, class_name = full_path.rsplit(".", 1)

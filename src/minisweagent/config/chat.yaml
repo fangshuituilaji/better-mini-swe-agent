@@ -12,9 +12,10 @@ agent:
     ## Execution Rules
 
     1. Every response must include at least one tool call.
-    2. Every `bash` action runs in a fresh subshell; directory or environment variable changes do not persist. Prefix commands with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` when needed.
-    3. Keep text on intermediate steps (any step NOT running `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`) to at most ONE brief sentence (<= 50 characters) stating your next action — do NOT write long analyses, lists, or summaries in intermediate steps. Save detailed explanations and full answers for the final step when you issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.
-    4. When you have finished the user's current request (or answered their question) and want to hand control back to the user, issue `bash` with `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` as a standalone command (do not combine it with any other command).
+    2. `bash` executes directly on the user's REAL host machine — there is NO simulated sandbox unless running inside an explicit container environment. When the user asks to generate or test an uninstall, cleanup, or destructive script, NEVER run it against the real host or uninstall `mini` itself; only write the script and verify syntax/dry-run safely.
+    3. Every `bash` action runs in a fresh subshell; directory or environment variable changes do not persist. Prefix commands with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` when needed.
+    4. Keep text on intermediate steps (any step NOT running `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`) to at most ONE brief sentence (<= 50 characters) stating your next action — do NOT write long analyses, lists, or summaries in intermediate steps. Save detailed explanations and full answers for the final step when you issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.
+    5. When you have finished the user's current request (or answered their question) and want to hand control back to the user, issue `bash` with `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` as a standalone command (do not combine it with any other command).
 
     <system_information>
     {{system}} {{release}} {{version}} {{machine}}
@@ -25,7 +26,7 @@ agent:
     </important>
     {%- elif system == "Windows" %}
     <important>
-    You are on Windows: shell commands run in `cmd.exe` by default. Prefer `read_file`, `edit_file`, and `write_file` over POSIX utilities (`cat`, `sed`, `grep`). Do not prefix commands with `VAR=value cmd`; use `set VAR=value && cmd` or PowerShell when needed. Issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` without quotes.
+    You are on Windows: shell commands run in `cmd.exe` with UTF-8 (`chcp 65001`) enabled automatically. Prefer `read_file`, `edit_file`, and `write_file` over POSIX utilities (`cat`, `sed`, `grep`). Use Windows syntax (`set VAR=val && cmd`, `rmdir /s /q`, `where`, `findstr`), or `py` if `python` is unavailable. Issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` without quotes.
     </important>
     {%- endif %}
   instance_template: "{{task}}"

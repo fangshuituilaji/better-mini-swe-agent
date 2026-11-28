@@ -79,6 +79,7 @@ def _run(command: str, cwd: str, env: dict[str, str], timeout: int) -> subproces
         env=env,
         encoding="utf-8",
         errors="replace",
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         start_new_session=os.name == "posix",

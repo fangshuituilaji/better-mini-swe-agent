@@ -48,6 +48,8 @@ class LitellmModelConfig(BaseModel):
     """Optional list of built-in tool names to expose (defaults to bash-only when None)."""
     provider_id: str = ""
     """Optional provider ID resolved from settings.json for display purposes."""
+    timeout: int = 120
+    """Request timeout in seconds for completion/streaming calls."""
 
 
 class LitellmModel:
@@ -80,11 +82,15 @@ class LitellmModel:
         messages: list[dict[str, str]],
         *,
         on_stream_event: Callable[[str, str], None] | None = None,
+        use_stream: bool = True,
         **kwargs,
     ):
         try:
             call_kwargs = self.config.model_kwargs | kwargs
-            if on_stream_event is None:
+            call_kwargs.setdefault("timeout", self.config.timeout)
+            if on_stream_event is None or not use_stream:
+                call_kwargs.pop("stream", None)
+                call_kwargs.pop("stream_options", None)
                 return litellm.completion(
                     model=self.config.model_name,
                     messages=messages,
@@ -93,12 +99,23 @@ class LitellmModel:
                 )
             call_kwargs.setdefault("stream", True)
             call_kwargs.setdefault("stream_options", {"include_usage": True})
-            stream = litellm.completion(
-                model=self.config.model_name,
-                messages=messages,
-                tools=self._tool_schemas,
-                **call_kwargs,
-            )
+            try:
+                stream = litellm.completion(
+                    model=self.config.model_name,
+                    messages=messages,
+                    tools=self._tool_schemas,
+                    **call_kwargs,
+                )
+            except (litellm.exceptions.BadRequestError, litellm.exceptions.UnsupportedParamsError) as e:
+                if "stream_options" not in str(e):
+                    raise
+                call_kwargs.pop("stream_options", None)
+                stream = litellm.completion(
+                    model=self.config.model_name,
+                    messages=messages,
+                    tools=self._tool_schemas,
+                    **call_kwargs,
+                )
             chunks: list[Any] = []
             for chunk in stream:
                 chunks.append(chunk)
@@ -114,7 +131,12 @@ class LitellmModel:
                 txt = delta.get("content") if isinstance(delta, dict) else getattr(delta, "content", None)
                 if txt:
                     on_stream_event("content", txt)
-            return litellm.stream_chunk_builder(chunks, messages=messages)
+            if not chunks:
+                raise RuntimeError("Empty streaming response from model")
+            rebuilt = litellm.stream_chunk_builder(chunks, messages=messages)
+            if rebuilt is None or not getattr(rebuilt, "choices", None):
+                raise RuntimeError("Incomplete streaming response from model")
+            return rebuilt
         except litellm.exceptions.AuthenticationError as e:
             e.message += " You can permanently set your API key with `mini-extra config set KEY VALUE`."
             raise e
@@ -130,13 +152,22 @@ class LitellmModel:
             with attempt:
                 if on_stream_event is not None and attempt_idx > 0:
                     on_stream_event("reset", "")
+                use_stream = on_stream_event is not None and attempt_idx < 2
                 response = self._query(
                     self._prepare_messages_for_api(messages),
                     on_stream_event=on_stream_event,
+                    use_stream=use_stream,
                     **kwargs,
                 )
         cost_output = self._calculate_cost(response)
         GLOBAL_MODEL_STATS.add(cost_output["cost"])
+        usage_obj = getattr(response, "usage", None)
+        usage_dict: dict[str, int] = {}
+        if usage_obj is not None:
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                val = usage_obj.get(key) if isinstance(usage_obj, dict) else getattr(usage_obj, key, None)
+                if isinstance(val, int):
+                    usage_dict[key] = val
         # Note: all model.query() implementations must persist the response and cost on FormatError.
         try:
             actions = self._parse_actions(response)
@@ -156,6 +187,8 @@ class LitellmModel:
             **cost_output,
             "timestamp": time.time(),
         }
+        if usage_dict:
+            message["extra"]["usage"] = usage_dict
         return message
 
     def _calculate_cost(self, response) -> dict[str, float]:

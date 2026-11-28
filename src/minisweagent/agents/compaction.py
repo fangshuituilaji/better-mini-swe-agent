@@ -1,0 +1,140 @@
+"""Pi-inspired token-threshold context compaction for long-running sessions."""
+
+from __future__ import annotations
+
+from typing import Any
+
+_DEFAULT_CONTEXT_WINDOW = 128_000
+_COMPACTION_SYSTEM_PROMPT = (
+    "You are summarizing an earlier coding-agent conversation so the agent can continue seamlessly. "
+    "Output a concise structured Markdown summary with: 1) User Goal, 2) Files Read/Modified, "
+    "3) Key Findings & Decisions, 4) Remaining Work. Be factual and compact."
+)
+
+
+def _message_text_len(msg: dict[str, Any]) -> int:
+    total = 0
+    content = msg.get("content")
+    if isinstance(content, str):
+        total += len(content)
+    elif isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict):
+                total += len(str(item.get("text", "")))
+    if tc := msg.get("tool_calls"):
+        total += len(str(tc))
+    return total
+
+
+def estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
+    """Estimate current prompt tokens using latest reported usage plus trailing message chars."""
+    last_usage_idx = -1
+    base_tokens = 0
+    for idx, msg in enumerate(messages):
+        usage = msg.get("extra", {}).get("usage") if isinstance(msg.get("extra"), dict) else None
+        if isinstance(usage, dict) and isinstance(usage.get("total_tokens"), int):
+            last_usage_idx = idx
+            base_tokens = usage["total_tokens"]
+    tail_chars = sum(_message_text_len(m) for m in messages[last_usage_idx + 1 :])
+    return base_tokens + max(0, tail_chars // 3)
+
+
+def get_context_window(model_name: str, override: int = 0) -> int:
+    """Resolve model context window size with safe fallback."""
+    if override > 0:
+        return override
+    if model_name:
+        try:
+            import litellm
+
+            max_tokens = litellm.get_max_tokens(model_name)
+            if isinstance(max_tokens, int) and max_tokens > 0:
+                return max_tokens
+        except Exception:
+            pass
+    return _DEFAULT_CONTEXT_WINDOW
+
+
+def should_compact(
+    messages: list[dict[str, Any]],
+    *,
+    model_name: str,
+    reserve_tokens: int = 16_384,
+    context_window: int = 0,
+) -> bool:
+    """Return True when estimated tokens exceed context_window - reserve_tokens."""
+    if len(messages) <= 6:
+        return False
+    window = get_context_window(model_name, override=context_window)
+    threshold = max(4_096, window - reserve_tokens)
+    return estimate_messages_tokens(messages) > threshold
+
+
+def _find_safe_split_index(messages: list[dict[str, Any]], keep_recent: int) -> int:
+    """Keep system message (0) and >= keep_recent tail messages without splitting tool_calls/tool pairs."""
+    if len(messages) <= keep_recent + 2:
+        return 1
+    split = max(1, len(messages) - keep_recent)
+    while split > 1 and messages[split].get("role") == "tool":
+        split -= 1
+    if split > 1 and messages[split - 1].get("tool_calls"):
+        split -= 1
+    return max(1, split)
+
+
+def _deterministic_digest(middle: list[dict[str, Any]]) -> str:
+    lines: list[str] = ["### 上下文压缩摘要（自动归档）"]
+    for msg in middle:
+        role = msg.get("role", "unknown")
+        content = msg.get("content", "")
+        snippet = content if isinstance(content, str) else str(content)
+        snippet = " ".join(snippet.split())
+        if snippet:
+            lines.append(f"- [{role}] {snippet[:180]}{'...' if len(snippet) > 180 else ''}")
+    return "\n".join(lines[:24])
+
+
+def compact_messages(
+    messages: list[dict[str, Any]],
+    *,
+    model: Any = None,
+    keep_recent: int = 4,
+) -> tuple[list[dict[str, Any]], str]:
+    """Compress middle history into a structured handoff summary, preserving system & recent tail."""
+    if len(messages) <= keep_recent + 2:
+        return list(messages), ""
+
+    split = _find_safe_split_index(messages, keep_recent)
+    if split <= 1:
+        return list(messages), ""
+
+    head = messages[0]
+    middle = messages[1:split]
+    tail = messages[split:]
+
+    summary = ""
+    if model is not None and hasattr(model, "_query"):
+        try:
+            transcript_parts = []
+            for m in middle:
+                c = m.get("content", "")
+                txt = c if isinstance(c, str) else str(c)
+                transcript_parts.append(f"[{m.get('role', 'msg')}]: {txt[:1200]}")
+            prompt_msgs = [
+                {"role": "system", "content": _COMPACTION_SYSTEM_PROMPT},
+                {"role": "user", "content": "\n\n".join(transcript_parts)},
+            ]
+            resp = model._query(prompt_msgs, on_stream_event=None, use_stream=False)
+            summary = (getattr(resp.choices[0].message, "content", "") or "").strip()
+        except Exception:
+            summary = ""
+
+    if not summary:
+        summary = _deterministic_digest(middle)
+
+    summary_msg = {
+        "role": "user",
+        "content": f"[Earlier conversation compacted]\n\n{summary}",
+        "extra": {"compaction": True, "compacted_count": len(middle)},
+    }
+    return [head, summary_msg, *tail], summary

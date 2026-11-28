@@ -133,3 +133,54 @@ class TestLitellmModel:
             ("content", "there"),
         ]
         assert res["extra"]["actions"] == [{"command": "echo ok", "tool_call_id": "c1"}]
+
+
+def test_litellm_model_streaming_downgrades_to_non_stream_and_records_usage(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    monkeypatch.setenv("MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT", "4")
+    model = LitellmModel(model_name="openai/gpt-4o", cost_tracking="ignore_errors")
+
+    non_stream_resp = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content="done",
+                    tool_calls=[
+                        SimpleNamespace(
+                            id="c1",
+                            function=SimpleNamespace(name="bash", arguments='{"command": "echo ok"}'),
+                        )
+                    ],
+                    model_dump=lambda: {"role": "assistant", "content": "done"},
+                ),
+                finish_reason="tool_calls",
+            )
+        ],
+        usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        model_dump=lambda mode="json": {"ok": True},
+    )
+
+    events: list[tuple[str, str]] = []
+    calls: list[bool] = []
+
+    def fake_completion(**kwargs):
+        is_stream = bool(kwargs.get("stream"))
+        calls.append(is_stream)
+        if is_stream:
+            raise RuntimeError("SSE proxy disconnected")
+        return non_stream_resp
+
+    with (
+        patch("minisweagent.models.litellm_model.litellm.completion", side_effect=fake_completion),
+        patch("time.sleep"),
+    ):
+        res = model.query(
+            [{"role": "user", "content": "hi"}],
+            on_stream_event=lambda k, d: events.append((k, d)),
+        )
+
+    assert calls == [True, True, False]
+    assert ("reset", "") in events
+    assert res["extra"]["usage"] == {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}

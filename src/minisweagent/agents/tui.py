@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import atexit
 import os
 import queue
 import re
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -21,11 +24,34 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Collapsible, Input, Markdown, OptionList, Select, Static, TextArea
+from textual.widgets._markdown import MarkdownStream
 from textual.widgets.option_list import Option
 
+from minisweagent.agents.compaction import compact_messages, should_compact
 from minisweagent.agents.default import AgentConfig, DefaultAgent
 from minisweagent.exceptions import LimitsExceeded, Submitted, TimeExceeded, UserInterruption
 from minisweagent.tools import create_tool_registry
+from minisweagent.tools.safety import assess_tool_action
+
+_tui_active = False
+
+
+def _reset_terminal_modes() -> None:
+    """Best-effort terminal mode reset if TUI exits abnormally."""
+    global _tui_active
+    if not _tui_active:
+        return
+    _tui_active = False
+    out = sys.__stdout__
+    if out is not None and getattr(out, "isatty", lambda: False)():
+        try:
+            out.write("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h\x1b[?1049l")
+            out.flush()
+        except Exception:
+            pass
+
+
+atexit.register(_reset_terminal_modes)
 
 
 class TuiAgentConfig(AgentConfig):
@@ -864,6 +890,7 @@ class MiniTuiApp(App[None]):
         self._auto_scroll = True
         self._has_unread_below = False
         self._worker_thread: threading.Thread | None = None
+        self._md_streams: dict[int, MarkdownStream] = {}
 
     def compose(self) -> ComposeResult:
         yield Static(self._format_top_bar(), id="top-bar", markup=True)
@@ -910,6 +937,8 @@ class MiniTuiApp(App[None]):
         self.query_one("#top-bar", Static).update(self._format_top_bar())
 
     def on_mount(self) -> None:
+        global _tui_active
+        _tui_active = True
         self.query_one("#chat-input", ChatInput).focus()
         self._worker_thread = threading.Thread(
             target=self.agent._run_loop,
@@ -923,6 +952,9 @@ class MiniTuiApp(App[None]):
             self.push_screen(ProviderModal(), self._on_provider_modal_result)
 
     def on_unmount(self) -> None:
+        global _tui_active
+        _tui_active = False
+        self.agent._stop_event.set()
         self.agent._input_queue.put(None)
         self.agent._confirm_queue.put((False, "用户已退出"))
 
@@ -1026,9 +1058,39 @@ class MiniTuiApp(App[None]):
         md = Markdown("", classes="assistant-msg")
         capsule = Vertical(header, md, classes="assistant-capsule")
         self._mount_before_status(capsule)
+        self._md_streams[id(md)] = Markdown.get_stream(md)
         return capsule, md
 
+    def append_assistant_stream(self, md: Markdown, delta: str) -> None:
+        if not delta:
+            return
+        scroll = self.query_one("#chat-scroll", ChatScroll)
+        was_following = self._auto_scroll and self._is_near_bottom(scroll)
+        stream = self._md_streams.get(id(md))
+        if stream is not None:
+            asyncio.create_task(stream.write(delta))
+        else:
+            asyncio.create_task(md.append(delta))
+        self._maybe_follow_bottom(was_following, mark_unread=True)
+
+    def finish_assistant_stream(self, md: Markdown, final_text: str = "") -> None:
+        stream = self._md_streams.pop(id(md), None)
+        scroll = self.query_one("#chat-scroll", ChatScroll)
+        was_following = self._auto_scroll and self._is_near_bottom(scroll)
+
+        async def _finalize() -> None:
+            if stream is not None:
+                await stream.stop()
+            elif final_text:
+                await md.update(final_text)
+            self._maybe_follow_bottom(was_following, mark_unread=True)
+
+        asyncio.create_task(_finalize())
+
     def update_assistant_stream(self, md: Markdown, text: str) -> None:
+        stream = self._md_streams.pop(id(md), None)
+        if stream is not None:
+            asyncio.create_task(stream.stop())
         scroll = self.query_one("#chat-scroll", ChatScroll)
         was_following = self._auto_scroll and self._is_near_bottom(scroll)
         md.update(text)
@@ -1037,6 +1099,9 @@ class MiniTuiApp(App[None]):
     def remove_widgets(self, *widgets: Any) -> None:
         for w in widgets:
             if w is not None:
+                for child in getattr(w, "query", lambda *a: [])(Markdown):
+                    if stream := self._md_streams.pop(id(child), None):
+                        asyncio.create_task(stream.stop())
                 w.remove()
 
     def remove_tool_card(self, card: ToolCallCard) -> None:
@@ -1121,8 +1186,32 @@ class MiniTuiApp(App[None]):
         if text == "/h":
             chat_input.clear()
             self.add_system_note(
-                "可用命令：/provider (或 /p) 模型供应商 · /tools 工具API配置 · /model <名称> 切换模型 · /y 自动 · /c 确认 · /exit 退出 · Shift+Enter 换行"
+                "可用命令：/provider (或 /p) 模型供应商 · /tools 工具API · /model <名称> 切换模型 · /compact 压缩上下文 · /new 新会话 · /y 自动 · /c 确认 · /exit 退出 · Shift+Enter 换行"
             )
+            return
+        if text == "/compact":
+            chat_input.clear()
+            if self._busy:
+                self.add_system_note("Agent 正在处理中，请稍候再压缩上下文...")
+                return
+            summary = self.agent.compact_context()
+            if summary:
+                self.add_system_note("已手动压缩上下文历史，保留系统设定与近期对话。")
+            else:
+                self.add_system_note("当前对话较短，暂无需压缩。")
+            return
+        if text == "/new":
+            chat_input.clear()
+            if self._busy:
+                self.add_system_note("Agent 正在处理中，请稍候再开启新会话...")
+                return
+            self.agent.reset_session()
+            scroll = self.query_one("#chat-scroll", ChatScroll)
+            for child in list(scroll.children):
+                if child.id != "status-line":
+                    child.remove()
+            self.refresh_top_bar()
+            self.add_system_note("已开启新会话。")
             return
         if text in {"/tools", "/tool"}:
             chat_input.clear()
@@ -1239,6 +1328,7 @@ class MiniTuiApp(App[None]):
                 self.add_system_note("已更新 DeepSeek 工具 API 配置（当前未检测到有效 Key）")
 
     def action_quit_app(self) -> None:
+        self.agent._stop_event.set()
         self.agent._input_queue.put(None)
         self.agent._confirm_queue.put((False, "用户已退出"))
         self.exit()
@@ -1331,6 +1421,8 @@ class TuiAgent(DefaultAgent):
         self._tool_registry = create_tool_registry(self.config.tools)
         self._model_factory = model_factory
         self._base_model_config: dict[str, Any] = dict(getattr(self.model, "_model_config", {}) or {})
+        self._stop_event = threading.Event()
+        self._session_started = False
 
     def _build_base_model_config(self) -> dict[str, Any]:
         if self._base_model_config:
@@ -1394,38 +1486,84 @@ class TuiAgent(DefaultAgent):
             return self.messages[-1].get("extra", {})
         return {"exit_status": "UserExit", "submission": ""}
 
+    def compact_context(self) -> str:
+        """Compact older conversation history into a structured summary."""
+        compacted, summary = compact_messages(self.messages, model=self.model)
+        if summary:
+            self.messages = compacted
+        return summary
+
+    def reset_session(self) -> None:
+        """Reset in-memory session state so the next user message starts fresh."""
+        self.messages = []
+        self._session_started = False
+        self._empty_submit_retries = 0
+        self.n_calls = 0
+
+    def _ensure_model_ready(self) -> None:
+        if isinstance(self.model, LazyModel):
+            if not self.model._ready.is_set():
+                self._call_ui(self._app.set_busy, True, "加载模型中...")
+            self.model = self.model.resolve()
+            self._call_ui(self._app.refresh_top_bar)
+
     def _run_loop(self, initial_task: str = "", **kwargs: Any) -> None:
-        try:
-            first_task = initial_task.strip()
-            if first_task:
-                self._call_ui(self._app.add_user_message, first_task)
-                self._call_ui(self._app.set_busy, True, "思考中...")
-            else:
+        pending_task = initial_task.strip()
+        while not self._stop_event.is_set():
+            if not pending_task:
                 maybe_task = self._input_queue.get()
-                if maybe_task is None:
+                if maybe_task is None or self._stop_event.is_set():
                     return
-                first_task = maybe_task
-            if isinstance(self.model, LazyModel):
-                if not self.model._ready.is_set():
-                    self._call_ui(self._app.set_busy, True, "加载模型中...")
-                self.model = self.model.resolve()
-                self._call_ui(self._app.refresh_top_bar)
-            super().run(first_task, **kwargs)
-        except Exception as e:
-            if self._app is not None:
-                try:
-                    self._call_ui(self._app.add_system_note, f"运行出错: {e}", error=True)
-                    self._call_ui(self._app.set_busy, False)
-                except Exception:
-                    pass
-            return
-        if self._app is not None:
+                pending_task = maybe_task
             try:
-                self._call_ui(self._app.exit)
-            except Exception:
-                pass
+                self._ensure_model_ready()
+                if not self._session_started:
+                    self._session_started = True
+                    super().run(pending_task, **kwargs)
+                else:
+                    self.add_messages(
+                        {
+                            "role": "user",
+                            "content": pending_task,
+                            "extra": {"interrupt_type": "UserNewTask"},
+                        }
+                    )
+                    while True:
+                        try:
+                            self.step()
+                            self.n_consecutive_format_errors = 0
+                        except UserInterruption as e:
+                            self.add_messages(*e.messages)
+                        except Submitted:
+                            break
+                        finally:
+                            self.save(self.config.output_path)
+                        if self.messages and self.messages[-1].get("role") == "exit":
+                            break
+                if self._app is not None and not self._stop_event.is_set():
+                    self._call_ui(self._app.exit)
+                return
+            except Exception as e:
+                pending_task = ""
+                if self._stop_event.is_set():
+                    return
+                if self._app is not None:
+                    try:
+                        self._call_ui(
+                            self._app.add_system_note,
+                            f"运行出错: {e}（可继续输入、/compact 压缩上下文或 /new 开启新会话）",
+                            error=True,
+                        )
+                        self._call_ui(self._app.set_busy, False)
+                    except Exception:
+                        return
 
     def query(self) -> dict:
+        model_name = getattr(getattr(self.model, "config", None), "model_name", "")
+        if should_compact(self.messages, model_name=model_name):
+            if self.compact_context() and self._app is not None:
+                self._call_ui(self._app.add_system_note, "上下文接近窗口上限，已自动压缩早期历史。")
+
         if self._app is None or not getattr(self.model, "supports_streaming", False):
             if self._app is not None:
                 self._call_ui(self._app.set_busy, True, "思考中...")
@@ -1459,6 +1597,7 @@ class TuiAgent(DefaultAgent):
         assistant_md: Markdown | None = None
         reasoning_buf: list[str] = []
         content_buf: list[str] = []
+        pending_content: list[str] = []
         last_flush = 0.0
 
         def cleanup() -> None:
@@ -1469,6 +1608,7 @@ class TuiAgent(DefaultAgent):
             assistant_md = None
             reasoning_buf.clear()
             content_buf.clear()
+            pending_content.clear()
 
         def on_stream_event(kind: str, delta: str) -> None:
             nonlocal thinking_card, assistant_capsule, assistant_md, last_flush
@@ -1481,7 +1621,7 @@ class TuiAgent(DefaultAgent):
                 if thinking_card is None:
                     thinking_card = self._call_ui(self._app.add_thinking_card)
                     last_flush = 0.0
-                if now - last_flush >= 0.05:
+                if now - last_flush >= 0.08:
                     self._call_ui(
                         self._app.update_thinking_card,
                         thinking_card,
@@ -1498,31 +1638,48 @@ class TuiAgent(DefaultAgent):
                         finished=True,
                     )
                 content_buf.append(delta)
+                pending_content.append(delta)
                 if assistant_md is None:
                     assistant_capsule, assistant_md = self._call_ui(self._app.start_assistant_stream)
                     last_flush = 0.0
-                if now - last_flush >= 0.05:
-                    self._call_ui(self._app.update_assistant_stream, assistant_md, "".join(content_buf))
+                if now - last_flush >= 0.08:
+                    chunk_text = "".join(pending_content)
+                    pending_content.clear()
+                    self._call_ui(self._app.append_assistant_stream, assistant_md, chunk_text)
                     last_flush = now
 
         try:
             message = self.model.query(self.messages, on_stream_event=on_stream_event)
-        except Exception:
+        except Exception as e:
             cleanup()
-            raise
+            if "context" in str(e).lower() and ("exceed" in str(e).lower() or "length" in str(e).lower()):
+                if self.compact_context():
+                    if self._app is not None:
+                        self._call_ui(self._app.add_system_note, "检测到上下文超限，已自动压缩历史并重试...")
+                    message = self.model.query(self.messages, on_stream_event=on_stream_event)
+                else:
+                    raise
+            else:
+                raise
 
         if thinking_card is not None:
             final_rc = message.get("reasoning_content") or "".join(reasoning_buf)
             self._call_ui(self._app.update_thinking_card, thinking_card, final_rc, finished=True)
+        if pending_content and assistant_md is not None:
+            self._call_ui(self._app.append_assistant_stream, assistant_md, "".join(pending_content))
+            pending_content.clear()
         final_text = _extract_assistant_text(message) or "".join(content_buf).strip()
         if assistant_md is not None and final_text:
-            self._call_ui(self._app.update_assistant_stream, assistant_md, final_text)
+            self._call_ui(self._app.finish_assistant_stream, assistant_md, final_text)
         elif assistant_md is not None and not final_text:
             self._call_ui(self._app.remove_widgets, assistant_capsule)
             assistant_capsule = None
             assistant_md = None
+        elif assistant_md is None and final_text:
+            self._call_ui(self._app.add_assistant_message, final_text)
+            self._streamed_turn = True
 
-        self._streamed_turn = thinking_card is not None or assistant_md is not None
+        self._streamed_turn = self._streamed_turn or thinking_card is not None or assistant_md is not None
         self.cost += message.get("extra", {}).get("cost", 0.0)
         self.add_messages(message)
         self._call_ui(self._app.refresh_top_bar)
@@ -1577,8 +1734,14 @@ class TuiAgent(DefaultAgent):
                         summary=summary,
                         input_preview=preview,
                     )
-                if self._should_ask_confirmation(action):
+                cwd = getattr(getattr(self.env, "config", None), "cwd", "") or os.getcwd()
+                risk = assess_tool_action(action, cwd)
+                if risk.requires_confirmation or self._should_ask_confirmation(action):
                     confirm_text = spec.input_text(args) if spec else cmd
+                    if risk.requires_confirmation:
+                        confirm_text = f"⚠ 高危操作强制确认: {risk.reason}\n{confirm_text}"
+                        if risk.script_preview:
+                            confirm_text += f"\n--- 脚本摘要 ---\n{risk.script_preview}"
                     self._call_ui(self._app.show_confirm, confirm_text)
                     approved, reason = self._confirm_queue.get()
                     if not approved:
