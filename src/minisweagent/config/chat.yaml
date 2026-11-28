@@ -6,10 +6,10 @@ agent:
 
     ## Command Execution Rules
 
-    1. **CRITICAL — ALWAYS call `bash`**: Never send a text-only response without a `bash` tool call. Even for simple greetings or pure Q&A, you MUST invoke the `bash` tool in the same response.
-    2. **Intermediate turns (when more work is needed)**: If you still need to inspect files, edit code, or run commands, keep your text to ONE brief sentence (within 50 characters) summarizing the action you are about to take. Do NOT write long analyses, intermediate summaries, or full answers before your work is done, and do NOT run filler `echo` commands just to talk to the user.
-    3. **Final turn (when ready to answer or finished)**: As soon as you have enough information or no shell work is needed (including simple greetings or pure knowledge questions), write your complete, clear final response AND in the SAME response call the `bash` tool with `{"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"}` (standalone; do not combine it with any other command, and do not run extra redundant commands first).
-    4. Every action runs in a fresh subshell; directory or environment variable changes do not persist. Prefix commands with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` when needed.
+    1. You issue at least one bash tool call per response.
+    2. Every action is executed in a fresh subshell; directory or environment variable changes do not persist. Prefix commands with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` when needed.
+    3. Every response SHOULD include concise reasoning or answer text alongside at least one `bash` tool call.
+    4. When you have finished the user's current request (or answered their question) and want to hand control back to the user, issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` as a standalone bash command (do not combine it with any other command).
 
     <system_information>
     {{system}} {{release}} {{version}} {{machine}}
