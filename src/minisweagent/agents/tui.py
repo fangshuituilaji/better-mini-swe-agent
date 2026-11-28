@@ -23,6 +23,7 @@ from textual.widgets import Button, Collapsible, Markdown, Static, TextArea
 
 from minisweagent.agents.default import AgentConfig, DefaultAgent
 from minisweagent.exceptions import Submitted, UserInterruption
+from minisweagent.tools import create_tool_registry
 
 
 class TuiAgentConfig(AgentConfig):
@@ -36,6 +37,8 @@ class TuiAgentConfig(AgentConfig):
     """Keep waiting for follow-up turns after the agent finishes a task."""
     chat_mode: bool = True
     """Enabled by default for TUI chat sessions."""
+    tools: list[str] = ["bash"]
+    """Built-in tools enabled for this agent."""
 
 
 def _is_completion_command(command: str) -> bool:
@@ -105,24 +108,41 @@ class ChatInput(TextArea):
 
 
 class ToolCallCard(Collapsible):
-    """Collapsible card displaying a bash command and its output with status color."""
+    """Collapsible card displaying a tool call and its output with status color."""
 
-    def __init__(self, command: str, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        command: str,
+        *,
+        tool_label: str = "Bash",
+        summary: str = "",
+        input_preview: str | None = None,
+        **kwargs: Any,
+    ) -> None:
         self._started_at = time.monotonic()
+        self.tool_label = tool_label
+        self.summary = summary
         self.command_text = command
         self.output_text = "(执行中...)"
-        self._cmd_widget = Static(f"$ {command}", markup=False, classes="tool-cmd")
+        preview = input_preview if input_preview is not None else f"$ {command}"
+        self._cmd_widget = Static(preview, markup=False, classes="tool-cmd")
         self._out_widget = Static(self.output_text, markup=False, classes="tool-out")
         super().__init__(
             self._cmd_widget,
             self._out_widget,
-            title="[#fbbf24]●[/] [bold #e4e4e7]Bash[/] [#71717a]执行中…[/]",
+            title=self._format_title("[#fbbf24]●[/]", "[#71717a]执行中…[/]"),
             collapsed=True,
             collapsed_symbol="▸",
             expanded_symbol="▾",
             classes="tool-card running",
             **kwargs,
         )
+
+    def _format_title(self, dot: str, status_markup: str) -> str:
+        label = escape(self.tool_label)
+        if self.summary:
+            return f"{dot} [bold #e4e4e7]{label}[/] [#a1a1aa]{escape(self.summary)}[/] [#71717a]·[/] {status_markup}"
+        return f"{dot} [bold #e4e4e7]{label}[/] {status_markup}"
 
     def set_result(
         self,
@@ -146,18 +166,18 @@ class ToolCallCard(Collapsible):
 
         if rejected:
             self.add_class("error")
-            self.title = "[#f87171]●[/] [bold #e4e4e7]Bash[/] [#f87171]已拒绝[/]"
+            self.title = self._format_title("[#f87171]●[/]", "[#f87171]已拒绝[/]")
         elif submitted:
             self.add_class("success")
-            self.title = f"[#4ade80]●[/] [bold #e4e4e7]Bash[/] [#71717a]完成 · {dur}[/]"
+            self.title = self._format_title("[#4ade80]●[/]", f"[#71717a]完成 · {dur}[/]")
         elif returncode == 0:
             self.add_class("success")
             lines_info = f" · {n_lines} 行" if n_lines else ""
-            self.title = f"[#4ade80]●[/] [bold #e4e4e7]Bash[/] [#71717a]成功 · {dur}{lines_info}[/]"
+            self.title = self._format_title("[#4ade80]●[/]", f"[#71717a]成功 · {dur}{lines_info}[/]")
         else:
             self.add_class("error")
             suffix = f" (exit {returncode})" if returncode is not None else ""
-            self.title = f"[#f87171]●[/] [bold #e4e4e7]Bash[/] [#f87171]失败{suffix}[/] [#71717a]· {dur}[/]"
+            self.title = self._format_title("[#f87171]●[/]", f"[#f87171]失败{suffix}[/] [#71717a]· {dur}[/]")
 
 
 class ChatScroll(VerticalScroll):
@@ -552,8 +572,15 @@ class MiniTuiApp(App[None]):
         cls = "error-note" if error else "system-note"
         self._mount_before_status(Static(text, markup=False, classes=cls))
 
-    def add_tool_card(self, command: str) -> ToolCallCard:
-        card = ToolCallCard(command)
+    def add_tool_card(
+        self,
+        command: str,
+        *,
+        tool_label: str = "Bash",
+        summary: str = "",
+        input_preview: str | None = None,
+    ) -> ToolCallCard:
+        card = ToolCallCard(command, tool_label=tool_label, summary=summary, input_preview=input_preview)
         self._mount_before_status(card)
         return card
 
@@ -579,9 +606,9 @@ class MiniTuiApp(App[None]):
         self.refresh_top_bar()
         self._maybe_follow_bottom(was_following, mark_unread=False)
 
-    def show_confirm(self, command: str) -> None:
+    def show_confirm(self, display: str) -> None:
         self._awaiting_confirm = True
-        self.query_one("#confirm-cmd", Static).update(f"确认执行命令: $ {command}")
+        self.query_one("#confirm-cmd", Static).update(f"确认执行: {display}")
         self.query_one("#confirm-bar", Vertical).add_class("visible")
         self.query_one("#confirm-yes", Button).focus()
 
@@ -719,6 +746,7 @@ class TuiAgent(DefaultAgent):
         self._input_queue: queue.Queue[str | None] = queue.Queue()
         self._confirm_queue: queue.Queue[tuple[bool, str]] = queue.Queue()
         self._empty_submit_retries = 0
+        self._tool_registry = create_tool_registry(self.config.tools)
 
     def _call_ui(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         if self._app is None:
@@ -778,8 +806,15 @@ class TuiAgent(DefaultAgent):
                     self._call_ui(self._app.add_assistant_message, text)
         return super().add_messages(*messages)
 
-    def _should_ask_confirmation(self, command: str) -> bool:
-        return self.config.mode == "confirm" and not any(re.match(r, command) for r in self.config.whitelist_actions)
+    def _should_ask_confirmation(self, action: dict[str, Any]) -> bool:
+        tool_name = action.get("tool_name") or "bash"
+        cmd = action.get("command", "")
+        if tool_name == "bash" and _is_completion_command(cmd):
+            return False
+        spec = self._tool_registry.get(tool_name)
+        if spec and spec.read_only:
+            return False
+        return self.config.mode == "confirm" and not any(re.match(r, cmd) for r in self.config.whitelist_actions)
 
     def execute_actions(self, message: dict) -> list[dict]:
         actions = message.get("extra", {}).get("actions", [])
@@ -787,13 +822,26 @@ class TuiAgent(DefaultAgent):
         last_card: ToolCallCard | None = None
         try:
             for action in actions:
+                tool_name = action.get("tool_name") or "bash"
                 cmd = action.get("command", "")
-                if _is_completion_command(cmd):
+                args = action.get("args") if isinstance(action.get("args"), dict) else {"command": cmd}
+                spec = self._tool_registry.get(tool_name)
+                if tool_name == "bash" and _is_completion_command(cmd):
                     last_card = None
                 else:
-                    last_card = self._call_ui(self._app.add_tool_card, cmd)
-                if self._should_ask_confirmation(cmd):
-                    self._call_ui(self._app.show_confirm, cmd)
+                    label = spec.display_label() if spec else tool_name
+                    summary = spec.summary_text(args) if spec else ""
+                    preview = spec.input_text(args) if spec else str(args)
+                    last_card = self._call_ui(
+                        self._app.add_tool_card,
+                        cmd or preview,
+                        tool_label=label,
+                        summary=summary,
+                        input_preview=preview,
+                    )
+                if self._should_ask_confirmation(action):
+                    confirm_text = spec.input_text(args) if spec else cmd
+                    self._call_ui(self._app.show_confirm, confirm_text)
                     approved, reason = self._confirm_queue.get()
                     if not approved:
                         if last_card is not None:
@@ -811,8 +859,8 @@ class TuiAgent(DefaultAgent):
                                 "extra": {"interrupt_type": "UserRejection"},
                             }
                         )
-                self._call_ui(self._app.set_busy, True, "执行命令中...")
-                out = self.env.execute(action)
+                self._call_ui(self._app.set_busy, True, "执行中..." if tool_name != "bash" else "执行命令中...")
+                out = self._tool_registry.execute(action, env=self.env)
                 outputs.append(out)
                 if last_card is not None:
                     self._call_ui(

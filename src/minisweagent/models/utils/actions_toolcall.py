@@ -28,7 +28,11 @@ BASH_TOOL = {
 
 
 def parse_toolcall_actions(
-    tool_calls: list, *, format_error_template: str, template_kwargs: dict | None = None
+    tool_calls: list,
+    *,
+    format_error_template: str,
+    template_kwargs: dict | None = None,
+    allowed_tools: dict[str, dict] | None = None,
 ) -> list[dict]:
     """Parse tool calls from the response. Raises FormatError if unknown tool or invalid args.
 
@@ -58,10 +62,25 @@ def parse_toolcall_actions(
             args = json.loads(tool_call.function.arguments)
         except Exception as e:
             error_msg = f"Error parsing tool call arguments: {e}."
-        if tool_call.function.name != "bash":
-            error_msg += f"Unknown tool '{tool_call.function.name}'."
-        if not isinstance(args, dict) or "command" not in args:
-            error_msg += "Missing 'command' argument in bash tool call."
+
+        tool_name = tool_call.function.name
+        if allowed_tools is None:
+            if tool_name != "bash":
+                error_msg += f"Unknown tool '{tool_name}'."
+            if not isinstance(args, dict) or "command" not in args:
+                error_msg += "Missing 'command' argument in bash tool call."
+        else:
+            schema = allowed_tools.get(tool_name)
+            if schema is None:
+                error_msg += f"Unknown tool '{tool_name}'."
+            elif not isinstance(args, dict):
+                error_msg += f"Arguments for '{tool_name}' must be a JSON object."
+            else:
+                required = schema.get("function", {}).get("parameters", {}).get("required", [])
+                for req_key in required:
+                    if req_key not in args:
+                        error_msg += f"Missing '{req_key}' argument in {tool_name} tool call."
+
         if error_msg:
             raise FormatError(
                 {
@@ -72,7 +91,12 @@ def parse_toolcall_actions(
                     "extra": {"interrupt_type": "FormatError"},
                 }
             )
-        actions.append({"command": args["command"], "tool_call_id": tool_call.id})
+        if allowed_tools is None:
+            actions.append({"command": args["command"], "tool_call_id": tool_call.id})
+        elif tool_name == "bash":
+            actions.append({"tool_name": "bash", "command": args["command"], "args": args, "tool_call_id": tool_call.id})
+        else:
+            actions.append({"tool_name": tool_name, "args": args, "tool_call_id": tool_call.id})
     return actions
 
 

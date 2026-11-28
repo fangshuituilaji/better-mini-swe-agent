@@ -13,6 +13,7 @@ from minisweagent.agents.tui import ChatInput, ChatScroll, LazyModel, MiniTuiApp
 from minisweagent.environments.local import LocalEnvironment
 from minisweagent.exceptions import FormatError
 from minisweagent.models.test_models import DeterministicToolcallModel, make_toolcall_output
+from minisweagent.tools import create_tool_registry
 
 
 def _make_tc_model(outputs_spec: list[tuple[str, list[dict]]]) -> DeterministicToolcallModel:
@@ -297,3 +298,90 @@ def test_tui_scroll_lock_and_jump_to_bottom_button():
             assert app.focused is app.query_one("#chat-input", ChatInput)
 
     asyncio.run(scenario())
+
+
+def test_tui_multi_tool_cards_and_readonly_confirm(tmp_path):
+    """Verify read_file/edit_file render Read/Edit cards and read_file skips confirmation in confirm mode."""
+    target = tmp_path / "demo.txt"
+    target.write_text("hello world\n", encoding="utf-8")
+
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+    config["mode"] = "confirm"
+
+    outputs = [
+        make_toolcall_output(
+            "读取文件",
+            [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "demo.txt"}'}}],
+            [{"tool_name": "read_file", "args": {"path": "demo.txt"}, "tool_call_id": "c1"}],
+        ),
+        make_toolcall_output(
+            "修改文件",
+            [
+                {
+                    "id": "c2",
+                    "type": "function",
+                    "function": {
+                        "name": "edit_file",
+                        "arguments": '{"path": "demo.txt", "old_str": "world", "new_str": "mini"}',
+                    },
+                }
+            ],
+            [
+                {
+                    "tool_name": "edit_file",
+                    "args": {"path": "demo.txt", "old_str": "world", "new_str": "mini"},
+                    "tool_call_id": "c2",
+                }
+            ],
+        ),
+        make_toolcall_output(
+            "已修改完成",
+            [
+                {
+                    "id": "c3",
+                    "type": "function",
+                    "function": {"name": "bash", "arguments": '{"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"}'},
+                }
+            ],
+            [{"tool_name": "bash", "command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT", "tool_call_id": "c3"}],
+        ),
+    ]
+
+    agent = TuiAgent(
+        model=DeterministicToolcallModel(outputs=outputs),
+        env=LocalEnvironment(cwd=str(tmp_path)),
+        **config,
+    )
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            chat_input.insert("把 demo.txt 里的 world 改成 mini")
+            await pilot.press("enter")
+
+            # read_file is read-only so it runs automatically; edit_file triggers confirm-bar
+            await _wait_until(lambda: app._awaiting_confirm, pilot)
+            cards = list(app.query(ToolCallCard))
+            assert len(cards) == 2
+            assert cards[0].tool_label == "Read"
+            assert cards[0].has_class("success")
+            assert cards[1].tool_label == "Edit"
+
+            await pilot.click("#confirm-yes")
+            await _wait_until(lambda: not app._busy and agent.n_calls == 3, pilot)
+
+            cards = list(app.query(ToolCallCard))
+            assert len(cards) == 2
+            assert cards[1].has_class("success")
+            assert "+hello mini" in cards[1].output_text
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
+    assert target.read_text(encoding="utf-8") == "hello mini\n"
+    assert create_tool_registry(config["tools"]).get("ocr_file") is not None

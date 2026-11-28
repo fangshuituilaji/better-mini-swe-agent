@@ -44,6 +44,8 @@ class LitellmModelConfig(BaseModel):
     """Template used to render the observation after executing an action."""
     multimodal_regex: str = ""
     """Regex to extract multimodal content. Empty string disables multimodal processing."""
+    tools: list[str] | None = None
+    """Optional list of built-in tool names to expose (defaults to bash-only when None)."""
 
 
 class LitellmModel:
@@ -60,13 +62,22 @@ class LitellmModel:
         self.config = config_class(**kwargs)
         if self.config.litellm_model_registry and Path(self.config.litellm_model_registry).is_file():
             litellm.utils.register_model(json.loads(Path(self.config.litellm_model_registry).read_text()))
+        if self.config.tools:
+            from minisweagent.tools import create_tool_registry
+
+            registry = create_tool_registry(self.config.tools)
+            self._tool_schemas = registry.schemas()
+            self._allowed_tools: dict[str, dict] | None = registry.allowed_tools()
+        else:
+            self._tool_schemas = [BASH_TOOL]
+            self._allowed_tools = None
 
     def _query(self, messages: list[dict[str, str]], **kwargs):
         try:
             return litellm.completion(
                 model=self.config.model_name,
                 messages=messages,
-                tools=[BASH_TOOL],
+                tools=self._tool_schemas,
                 **(self.config.model_kwargs | kwargs),
             )
         except litellm.exceptions.AuthenticationError as e:
@@ -132,6 +143,7 @@ class LitellmModel:
             tool_calls,
             format_error_template=self.config.format_error_template,
             template_kwargs={"finish_reason": response.choices[0].finish_reason},
+            allowed_tools=self._allowed_tools,
         )
 
     def format_message(self, **kwargs) -> dict:

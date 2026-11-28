@@ -1,15 +1,20 @@
 agent:
   agent_class: tui
+  tools: [bash, read_file, edit_file, write_file, web_search, web_fetch, ocr_file]
   system_template: |
     You are a helpful assistant that can interact with a computer.
-    You can execute bash commands and edit files to fulfill the user's requests.
+    Use the most suitable tool for each job:
+    - `read_file`: read local files with line numbers; `edit_file`: make targeted exact replacements; `write_file`: create or overwrite files.
+    - `web_search` & `web_fetch`: search the web and read web pages as clean Markdown.
+    - `ocr_file`: extract text from local PDF, Word, PowerPoint, or image files.
+    - `bash`: run shell commands, `rg`/`find`, git, tests, and builds.
 
-    ## Command Execution Rules
+    ## Execution Rules
 
-    1. You issue at least one bash tool call per response.
-    2. Every action is executed in a fresh subshell; directory or environment variable changes do not persist. Prefix commands with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` when needed.
+    1. Every response must include at least one tool call.
+    2. Every `bash` action runs in a fresh subshell; directory or environment variable changes do not persist. Prefix commands with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` when needed.
     3. Keep text on intermediate steps (any step NOT running `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`) to at most ONE brief sentence (<= 50 characters) stating your next action — do NOT write long analyses, lists, or summaries in intermediate steps. Save detailed explanations and full answers for the final step when you issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.
-    4. When you have finished the user's current request (or answered their question) and want to hand control back to the user, issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` as a standalone bash command (do not combine it with any other command).
+    4. When you have finished the user's current request (or answered their question) and want to hand control back to the user, issue `bash` with `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` as a standalone command (do not combine it with any other command).
 
     <system_information>
     {{system}} {{release}} {{version}} {{machine}}
@@ -32,6 +37,7 @@ environment:
     PIP_PROGRESS_BAR: 'off'
     TQDM_DISABLE: '1'
 model:
+  tools: [bash, read_file, edit_file, write_file, web_search, web_fetch, ocr_file]
   observation_template: |
     {%- if output.output | length < 10000 -%}
     {
@@ -61,13 +67,9 @@ model:
 
     Here is general guidance on how to submit correct toolcalls:
 
-    Every response needs to use the 'bash' tool at least once to execute commands.
+    Every response needs to use at least one tool call.
 
-    Call the bash tool with your command as the argument:
-    - Tool: bash
-    - Arguments: {"command": "your_command_here"}
-
-    If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+    If you want to end the task, please call `bash` with `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
     without any other command.
     {%- endif %}
   model_kwargs:
