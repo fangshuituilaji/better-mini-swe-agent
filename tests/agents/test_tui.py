@@ -5,10 +5,11 @@ from pathlib import Path
 
 import yaml
 
-from textual.widgets import Markdown
+from textual.containers import Horizontal
+from textual.widgets import Button, Markdown
 
 from minisweagent.agents import get_agent
-from minisweagent.agents.tui import ChatInput, LazyModel, MiniTuiApp, ToolCallCard, TuiAgent
+from minisweagent.agents.tui import ChatInput, ChatScroll, LazyModel, MiniTuiApp, ToolCallCard, TuiAgent
 from minisweagent.environments.local import LocalEnvironment
 from minisweagent.exceptions import FormatError
 from minisweagent.models.test_models import DeterministicToolcallModel, make_toolcall_output
@@ -251,3 +252,48 @@ def test_tui_lazy_model_resolves_in_background():
     asyncio.run(scenario())
     assert isinstance(agent.model, DeterministicToolcallModel)
     assert agent.n_calls == 1
+
+
+def test_tui_scroll_lock_and_jump_to_bottom_button():
+    """Verify scrolling up locks viewport during new tool output and jump-bottom restores follow mode."""
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+
+    agent = TuiAgent(model=_make_tc_model([]), env=LocalEnvironment(), **config)
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 30)) as pilot:
+            scroll = app.query_one("#chat-scroll", ChatScroll)
+            jump_bar = app.query_one("#jump-bar", Horizontal)
+            jump_btn = app.query_one("#jump-bottom", Button)
+
+            for i in range(25):
+                app.add_user_message(f"历史消息 {i}")
+            await pilot.pause()
+
+            assert scroll.max_scroll_y > 10
+            assert not jump_bar.has_class("visible")
+
+            scroll.scroll_to(y=0, animate=False)
+            await pilot.pause()
+            assert app._auto_scroll is False
+            assert jump_bar.has_class("visible")
+            assert scroll.scroll_y == 0
+
+            card = app.add_tool_card("echo hi")
+            app.update_tool_card(card, returncode=0, output="hi")
+            await pilot.pause()
+            assert scroll.scroll_y == 0
+            assert jump_btn.has_class("has-new")
+            assert "有新输出" in str(jump_btn.label)
+
+            await pilot.click("#jump-bottom")
+            await pilot.pause()
+            assert scroll.is_vertical_scroll_end
+            assert app._auto_scroll is True
+            assert not jump_bar.has_class("visible")
+            assert app.focused is app.query_one("#chat-input", ChatInput)
+
+    asyncio.run(scenario())

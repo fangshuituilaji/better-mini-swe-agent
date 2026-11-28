@@ -160,6 +160,16 @@ class ToolCallCard(Collapsible):
             self.title = f"[#f87171]●[/] [bold #e4e4e7]Bash[/] [#f87171]失败{suffix}[/] [#71717a]· {dur}[/]"
 
 
+class ChatScroll(VerticalScroll):
+    """Scrollable chat log that notifies the app when the user scrolls away from bottom."""
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        if hasattr(super(), "watch_scroll_y"):
+            super().watch_scroll_y(old_value, new_value)
+        if self.is_mounted and hasattr(self.app, "_on_chat_scroll_changed"):
+            self.app._on_chat_scroll_changed()
+
+
 class MiniTuiApp(App[None]):
     """Claude Code-inspired full-screen terminal UI for mini-swe-agent."""
 
@@ -376,6 +386,36 @@ class MiniTuiApp(App[None]):
         color: #71717a;
         padding: 0 1;
     }
+
+    #jump-bar {
+        display: none;
+        height: auto;
+        align: center middle;
+        padding: 0 0 1 0;
+    }
+
+    #jump-bar.visible {
+        display: block;
+    }
+
+    #jump-bottom {
+        height: 1;
+        min-width: 14;
+        background: #272732;
+        color: #e4e4e7;
+        border: none;
+        padding: 0 2;
+    }
+
+    #jump-bottom:hover {
+        background: #353544;
+        color: #ffffff;
+    }
+
+    #jump-bottom.has-new {
+        background: #3b2620;
+        color: #f4a285;
+    }
     """
 
     BINDINGS = [
@@ -395,11 +435,13 @@ class MiniTuiApp(App[None]):
         self.extra_kwargs = extra_kwargs or {}
         self._busy = False
         self._awaiting_confirm = False
+        self._auto_scroll = True
+        self._has_unread_below = False
         self._worker_thread: threading.Thread | None = None
 
     def compose(self) -> ComposeResult:
         yield Static(self._format_top_bar(), id="top-bar", markup=True)
-        with VerticalScroll(id="chat-scroll"):
+        with ChatScroll(id="chat-scroll"):
             yield Static("", id="status-line")
         with Vertical(id="confirm-bar"):
             yield Static("", id="confirm-cmd", markup=False)
@@ -407,6 +449,8 @@ class MiniTuiApp(App[None]):
                 yield Button("执行 (Enter)", id="confirm-yes", variant="success")
                 yield Button("拒绝 (Esc)", id="confirm-no", variant="error")
         with Vertical(id="input-dock"):
+            with Horizontal(id="jump-bar"):
+                yield Button("↓ 回到底部", id="jump-bottom", compact=True, flat=True)
             with Horizontal(id="input-box"):
                 yield Static("❯", id="input-prompt")
                 yield ChatInput(id="chat-input")
@@ -447,11 +491,55 @@ class MiniTuiApp(App[None]):
         self.agent._input_queue.put(None)
         self.agent._confirm_queue.put((False, "用户已退出"))
 
+    def _is_near_bottom(self, scroll: ChatScroll | None = None) -> bool:
+        scroll = scroll or self.query_one("#chat-scroll", ChatScroll)
+        return scroll.max_scroll_y <= 0 or (scroll.max_scroll_y - scroll.scroll_y) <= 2
+
+    def _update_jump_button(self) -> None:
+        scroll = self.query_one("#chat-scroll", ChatScroll)
+        jump_bar = self.query_one("#jump-bar", Horizontal)
+        jump_btn = self.query_one("#jump-bottom", Button)
+        if not self._auto_scroll and scroll.max_scroll_y > 0:
+            jump_bar.add_class("visible")
+        else:
+            jump_bar.remove_class("visible")
+        if self._has_unread_below:
+            jump_btn.label = "↓ 有新输出 · 回到底部"
+            jump_btn.add_class("has-new")
+        else:
+            jump_btn.label = "↓ 回到底部"
+            jump_btn.remove_class("has-new")
+
+    def _on_chat_scroll_changed(self) -> None:
+        scroll = self.query_one("#chat-scroll", ChatScroll)
+        if self._is_near_bottom(scroll):
+            self._auto_scroll = True
+            self._has_unread_below = False
+        else:
+            self._auto_scroll = False
+        self._update_jump_button()
+
+    def _scroll_to_bottom(self) -> None:
+        self._auto_scroll = True
+        self._has_unread_below = False
+        self.query_one("#chat-scroll", ChatScroll).scroll_end(animate=False)
+        self._update_jump_button()
+
+    def _maybe_follow_bottom(self, was_following: bool, *, mark_unread: bool = True) -> None:
+        if was_following:
+            self.query_one("#chat-scroll", ChatScroll).scroll_end(animate=False)
+        else:
+            self._auto_scroll = False
+            if mark_unread:
+                self._has_unread_below = True
+            self._update_jump_button()
+
     def _mount_before_status(self, widget: Any) -> None:
-        scroll = self.query_one("#chat-scroll", VerticalScroll)
+        scroll = self.query_one("#chat-scroll", ChatScroll)
+        was_following = self._auto_scroll and self._is_near_bottom(scroll)
         status = self.query_one("#status-line", Static)
         scroll.mount(widget, before=status)
-        scroll.scroll_end(animate=False)
+        self._maybe_follow_bottom(was_following, mark_unread=True)
 
     def add_user_message(self, text: str) -> None:
         self._mount_before_status(Static(f"[bold #d97757]❯[/] {escape(text)}", markup=True, classes="user-msg"))
@@ -473,10 +561,14 @@ class MiniTuiApp(App[None]):
         card.remove()
 
     def update_tool_card(self, card: ToolCallCard, **kwargs: Any) -> None:
+        scroll = self.query_one("#chat-scroll", ChatScroll)
+        was_following = self._auto_scroll and self._is_near_bottom(scroll)
         card.set_result(**kwargs)
-        self.query_one("#chat-scroll", VerticalScroll).scroll_end(animate=False)
+        self._maybe_follow_bottom(was_following, mark_unread=True)
 
     def set_busy(self, busy: bool, label: str = "思考中...") -> None:
+        scroll = self.query_one("#chat-scroll", ChatScroll)
+        was_following = self._auto_scroll and self._is_near_bottom(scroll)
         self._busy = busy
         status = self.query_one("#status-line", Static)
         if busy:
@@ -485,7 +577,7 @@ class MiniTuiApp(App[None]):
         else:
             status.remove_class("visible")
         self.refresh_top_bar()
-        self.query_one("#chat-scroll", VerticalScroll).scroll_end(animate=False)
+        self._maybe_follow_bottom(was_following, mark_unread=False)
 
     def show_confirm(self, command: str) -> None:
         self._awaiting_confirm = True
@@ -506,6 +598,9 @@ class MiniTuiApp(App[None]):
             self._resolve_confirm(True)
         elif event.button.id == "confirm-no":
             self._resolve_confirm(False, "用户拒绝执行该命令")
+        elif event.button.id == "jump-bottom":
+            self._scroll_to_bottom()
+            self.query_one("#chat-input", ChatInput).focus()
 
     def on_key(self, event: events.Key) -> None:
         if self._awaiting_confirm:
@@ -553,6 +648,7 @@ class MiniTuiApp(App[None]):
 
         chat_input.clear()
         self.add_user_message(text)
+        self._scroll_to_bottom()
         self.set_busy(True, "思考中...")
         self.agent._input_queue.put(text)
 
