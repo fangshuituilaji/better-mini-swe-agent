@@ -1,194 +1,111 @@
-<div align="center">
-<a href="https://mini-swe-agent.com/latest/"><img src="https://github.com/SWE-agent/mini-swe-agent/raw/main/docs/assets/mini-swe-agent-banner.svg" alt="mini-swe-agent 横幅" style="height: 7em"/></a>
-</div>
+# Better Mini SWE Agent
 
-# 极简 AI 软件工程智能体
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE.md)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](pyproject.toml)
+[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey?style=for-the-badge)](#一键安装)
 
-📣 [mini-swe-agent 现为 Ramp SWE-Bench 提供支持](https://labs.ramp.com/swebench)<br/>
-📣 [mini-swe-agent 在 DeepSWE 上击败 Claude Code 和 Codex](https://deepswe.datacurve.ai/blog#evaluation-harness)<br/>
-📣 [在我们全新且极具挑战性的基准测试 ProgramBench 上运行 mini-swe-agent](https://mini-swe-agent.com/latest/usage/programbench/)<br/>
-📣 [关于构建极简 AI 智能体的新教程](https://minimal-agent.com/)
+基于 [`SWE-agent/mini-swe-agent`](https://github.com/SWE-agent/mini-swe-agent) 深度增强的交互式终端 AI 软件工程智能体：保留极简可控内核，提供类 Claude Code 的全屏 Textual TUI、多工具协同、跨平台一键安装，以及可视化/终端级多模型供应商热切换。
 
-[![Docs](https://img.shields.io/badge/Docs-green?style=for-the-badge&logo=materialformkdocs&logoColor=white)](https://mini-swe-agent.com/latest/)
-[![Slack](https://img.shields.io/badge/Slack-4A154B?style=for-the-badge&logo=slack&logoColor=white)](https://join.slack.com/t/swe-bench/shared_invite/zt-36pj9bu5s-o3_yXPZbaH2wVnxnss1EkQ)
-[![PyPI - Version](https://img.shields.io/pypi/v/mini-swe-agent?style=for-the-badge&logo=python&logoColor=white&labelColor=black&color=deeppink)](https://pypi.org/project/mini-swe-agent/)
+---
 
-> [!WARNING]
-> 这是 **mini-swe-agent v2**。请阅读[迁移指南](https://mini-swe-agent.com/latest/advanced/v2_migration/)。如需上一版本，请查看 [v1 分支](https://github.com/SWE-agent/mini-swe-agent/tree/v1)。
+## 核心特性
 
-2024 年，我们构建了 [SWE-bench](https://github.com/swe-bench/SWE-bench) 和 [SWE-agent](https://github.com/swe-agent/swe-agent)，推动了编程智能体革命的起步。
+- **类 Claude Code 风格 TUI（默认入口 `mini`）**：
+  - 3A 等距排版与用户 / 助手胶囊层级，支持思考过程与正文双路流式输出
+  - 可折叠思考卡片（`ThinkingCard`）与工具状态卡片（`ToolCallCard`，专属图标 + 耗时/行数统计）
+  - 向上浏览时自动锁定滚动并显示「回到底部」提示按钮；模型后台懒加载，秒开界面
+- **7 大内置互补工具**：
+  - Shell 执行：`bash`
+  - 本地文件三件套：`read_file`、`edit_file`、`write_file`
+  - DeepSeek 原生工具三件套：`web_search`、`web_fetch`、`ocr_file`
+- **多供应商与本地网关配置（`~/.better-mini-swe-agent/settings.json`）**：
+  - 内置 11 个开箱即用预设：`deepseek`、`openai`、`anthropic`、`gemini`、`openrouter`、`kimi`、`zhipu`、`minimax`、`magpie`、`cc-switch`、`ollama`
+  - 支持任意自定义 OpenAI / Anthropic / Gemini / OpenRouter / LiteLLM 协议中转站与私有端点
+  - 支持 CLI（`mini-extra provider`）与 TUI 内 `/provider`、`/model` 弹窗实时热切换
+- **全平台兼容**：支持 macOS、Linux 与 Windows（含 PowerShell 安装脚本、Windows `cmd.exe` 工具提示与 `PYTHONUTF8=1`）。
 
-我们现在要问：**如果我们的智能体简单 100 倍，却仍能几乎同样出色地工作，会怎样？**
+---
 
-`mini` 的特点是
+## 一键安装
 
-- **被广泛采用**：Meta、NVIDIA、Essential AI、IBM、Nebius、Anyscale、普林斯顿大学、斯坦福大学等众多机构都在使用。
-- **极简**：[智能体类](https://github.com/SWE-agent/mini-swe-agent/blob/main/src/minisweagent/agents/default.py)只有约 100 行 Python（[环境](https://github.com/SWE-agent/mini-swe-agent/blob/main/src/minisweagent/environments/local.py)、
-[模型](https://github.com/SWE-agent/mini-swe-agent/blob/main/src/minisweagent/models/litellm_model.py)和[运行脚本](https://github.com/SWE-agent/mini-swe-agent/blob/main/src/minisweagent/run/hello_world.py)也只多一点点）——没有花哨的依赖！
-- **性能出色：** 在 [SWE-bench verified 基准测试](https://www.swebench.com/)上得分超过 74%；启动速度远快于 Claude Code
-- **易于部署：** 支持**本地环境**、**docker/podman**、**singularity/apptainer**、**bublewrap**、**contree** 等
-- **兼容性强：** 通过 **litellm**、**openrouter**、**portkey** 等支持所有模型。支持 `/completion` 和 `/response` 端点、交错思考（interleaved thinking）等。
-- 由打造 [SWE-bench](https://swebench.com)、[SWE-agent](https://swe-agent.com) 等项目的普林斯顿与斯坦福团队构建
-- **经过测试：** [![Codecov](https://img.shields.io/codecov/c/github/swe-agent/mini-swe-agent?style=flat-square)](https://codecov.io/gh/SWE-agent/mini-swe-agent)
-
-<details>
-
-<summary>更多动机（研究视角）</summary>
-
-[SWE-agent](https://swe-agent.com/latest/) 在 2024 年推动了 AI 智能体发展的起步。当时，我们非常强调工具和为智能体设计的专用接口。
-然而一年后，随着语言模型能力增强，构建一个有用的智能体已经完全不需要这些东西了！
-事实上，`mini` 智能体：
-
-- **除了 bash 之外没有任何工具**——甚至不需要使用语言模型的工具调用接口。
-  这意味着你可以用任何模型运行它。在沙盒环境中运行时，你也无需关心
-  安装任何软件包——它只需要 bash。
-- **历史完全线性**——智能体的每一步只是追加消息，仅此而已。
-  因此轨迹和传给语言模型的消息没有区别。
-  非常适合调试和微调。
-- **使用 `subprocess.run` 执行动作**——每个动作完全独立（而不是维持一个有状态的 shell 会话）。
-  这使得在沙盒中执行动作变得轻而易举（字面意义上只需把 `subprocess.run` 换成 `docker exec`），并且可以
-  毫不费力地扩展。说真的，这[非常重要](https://mini-swe-agent.com/latest/faq/#why-no-shell-session)，相信我。
-
-这使它非常适合作为基线系统，也适合用于把语言模型（而不是
-智能体脚手架）置于关注中心的系统。
-你可以在 [SWE-bench（仅 bash）](https://www.swebench.com/)排行榜上看到结果，该排行榜评估不同语言模型搭配 `mini` 的表现。
-
-</details>
-
-<details>
-<summary>更多动机（工具视角）</summary>
-
-有些智能体是过拟合的研究产物，另一些则是界面臃肿的前端巨兽。
-
-`mini` 智能体希望成为可随意改造的工具，而不是黑盒。
-
-- **简单**到一眼就能看懂
-- **方便**到足以用于日常工作流
-- **灵活**到易于扩展
-
-与其他智能体（包括我们自己的 [swe-agent](https://swe-agent.com/latest/)）不同，它从根本上更简单，因为：
-
-- **除了 bash 之外没有任何工具**——甚至不需要使用语言模型的工具调用接口。
-  与其为智能体可能想做的每件具体事情实现自定义工具，不如把重点完全放在让语言模型充分发挥 shell 的能力上。
-  想让它做特定的事情，比如开一个 PR？
-  直接告诉语言模型去想办法，而不是花时间在智能体里实现它。
-- **使用 `subprocess.run` 执行动作**——每个动作完全独立（而不是维持一个有状态的 shell 会话）。
-  这对智能体的稳定性[非常重要](https://mini-swe-agent.com/latest/faq/#why-no-shell-session)，相信我。
-- **历史完全线性**——智能体的每一步只是追加下一步传给语言模型的消息，仅此而已。
-  这对于调试和理解语言模型收到的提示内容非常有帮助。
-
-</details>
-
-<details>
-<summary>我应该用 SWE-agent 还是 mini-SWE-agent？</summary>
-
-你应将 `mini-swe-agent` 视为默认选择。
-尤其当你符合以下情况时，应使用 `mini-swe-agent`：
-
-- 想要一个可在本地运行的快速命令行工具
-- 想要一个控制流非常简单的智能体
-- 想要更快、更简单、更稳定的沙盒与基准测试评估
-- 正在做微调（FT）或强化学习（RL），不希望过拟合到某个特定的智能体脚手架
-
-如果你符合以下情况，应使用 `swe-agent`：
-
-- 想尝试不同的工具集，且每个工具都有自己的接口
-- 想尝试不同的历史处理器
-
-两者都能提供
-
-- 在 SWE-Bench 上出色的性能
-- 轨迹浏览器
-
-</details>
-
-<table>
-<tr>
-<td width="50%">
-<a href="https://mini-swe-agent.com/latest/usage/mini/"><strong>CLI</strong></a>（<code>mini</code>）
-</td>
-<td>
-<a href="https://mini-swe-agent.com/latest/usage/swebench/"><strong>批量推理</strong></a>
-</td>
-</tr>
-<tr>
-<td width="50%">
-
-![mini](https://github.com/SWE-agent/swe-agent-media/blob/main/media/mini/gif/mini.gif?raw=true)
-
-</td>
-<td>
-
-![swebench](https://github.com/SWE-agent/swe-agent-media/blob/main/media/mini/gif/swebench.gif?raw=true)
-
-</td>
-</tr>
-<tr>
-<td>
-<a href="https://mini-swe-agent.com/latest/usage/inspector/"><strong>轨迹浏览器</strong></a>
-</td>
-<td>
-<a href="https://mini-swe-agent.com/latest/advanced/cookbook/"><strong>Python 绑定</strong></a>
-</td>
-</tr>
-<tr>
-<td>
-
-![inspector](https://github.com/SWE-agent/swe-agent-media/blob/main/media/mini/gif/inspector.gif?raw=true)
-
-</td>
-<td>
-
-```python
-agent = DefaultAgent(
-    LitellmModel(model_name=...),
-    LocalEnvironment(),
-)
-agent.run("Write a sudoku game")
-```
-
-</td>
-</tr>
-</table>
-
-## 开始使用！
-
-**方式 1：** 如果只想试用 CLI（软件包会安装在一个匿名虚拟环境中）
+### macOS / Linux
 
 ```bash
-pip install uv && uvx mini-swe-agent
-# or
-pip install pipx && pipx ensurepath && pipx run mini-swe-agent
+curl -fsSL https://raw.githubusercontent.com/fangshuituilaji/better-mini-swe-agent/main/install.sh | bash
 ```
 
-**方式 2：** 在当前环境安装 CLI 和 Python 绑定
+### Windows（PowerShell）
+
+```powershell
+irm https://raw.githubusercontent.com/fangshuituilaji/better-mini-swe-agent/main/install.ps1 | iex
+```
+
+### 使用 `uv` 直接安装
 
 ```bash
-pip install mini-swe-agent
-mini  # 运行 CLI
+uv tool install git+https://github.com/fangshuituilaji/better-mini-swe-agent.git
 ```
 
-**方式 3：** 从源码安装（开发者配置）
+### 从源码开发安装
 
 ```bash
-git clone https://github.com/SWE-agent/mini-swe-agent.git
-cd mini-swe-agent && pip install -e .
-mini  # 运行 CLI
+git clone https://github.com/fangshuituilaji/better-mini-swe-agent.git
+cd better-mini-swe-agent
+uv sync --extra dev
 ```
 
-更多内容请阅读我们的[文档](https://mini-swe-agent.com/latest/)：
+安装完成后，运行 `mini --version` 验证安装结果（应输出 `better-mini-swe-agent 2.4.6`）。
 
-* [快速入门指南](https://mini-swe-agent.com/latest/quickstart/)
-* [使用 `mini` CLI](https://mini-swe-agent.com/latest/usage/mini/)
-* [全局配置](https://mini-swe-agent.com/latest/advanced/global_configuration/)
-* [YAML 配置文件](https://mini-swe-agent.com/latest/advanced/yaml_configuration/)
-* [用 Cookbook 进阶](https://mini-swe-agent.com/latest/advanced/cookbook/)
-* [常见问题](https://mini-swe-agent.com/latest/faq/)
-* [参与贡献！](https://mini-swe-agent.com/latest/contributing/)
+---
 
-## 引用与致谢
+## 快速上手
 
-如果这项工作对你有帮助，欢迎在你的作品中引用 [SWE-agent 论文](https://arxiv.org/abs/2405.15793)：
+### 1. 配置模型供应商
+
+在终端里查看预设与本地网关，或直接添加自定义供应商：
+
+```bash
+mini-extra provider list                # 查看所有预设、网关与当前激活项
+mini-extra provider use deepseek        # 启用内置预设
+mini-extra provider use magpie          # 接入 Magpie 本地网关 (127.0.0.1:3425/v1)
+mini-extra provider add                 # 交互式添加自定义供应商 / 中转站
+mini-extra provider path                # 打印 settings.json 路径
+```
+
+### 2. 启动智能体
+
+```bash
+mini                                    # 默认进入新版 Chat TUI
+mini --provider magpie                  # 指定供应商启动
+mini -c mini.yaml                       # 如需旧版经典 CLI，可显式指定 mini.yaml
+```
+
+### 3. TUI 常用快捷键与斜杠命令
+
+| 命令 / 按键 | 说明 |
+| --- | --- |
+| `/provider` 或 `/p` | 打开供应商管理弹窗（选择预设、接入网关、自定义/删除供应商） |
+| `/model <名称>` | 快速热切换当前供应商的模型 |
+| `/y` / `/c` | 切换 `yolo`（自动执行）/ `confirm`（执行前确认）模式 |
+| `/h` | 查看帮助提示 |
+| `/exit` 或 `Ctrl+D` | 退出应用 |
+| `Enter` / `Ctrl+J` | 发送消息 / 插入换行 |
+
+---
+
+## 外部管理器原生适配（Magpie / CC Switch）
+
+本仓库采用统一稳定的 `~/.better-mini-swe-agent/settings.json`（Windows 为 `%USERPROFILE%\.better-mini-swe-agent\settings.json`）作为配置契约，并保留外部工具写入的元数据字段：
+
+- 规范说明：[integrations/SCHEMA.md](integrations/SCHEMA.md)
+- Magpie (`yetone/magpie`) Go 适配器：[integrations/magpie/README.md](integrations/magpie/README.md)
+- CC Switch (`farion1231/cc-switch`) 适配清单：[integrations/cc-switch/README.md](integrations/cc-switch/README.md)
+
+---
+
+## 致谢与引用
+
+本项目基于普林斯顿与斯坦福团队开源的 [`SWE-agent/mini-swe-agent`](https://github.com/SWE-agent/mini-swe-agent) 构建，保留原始 MIT 许可与上游架构精髓。如果本项目或底层的 SWE-agent 对你的研究有帮助，欢迎引用原论文：
 
 ```bibtex
 @inproceedings{yang2024sweagent,
@@ -199,19 +116,3 @@ mini  # 运行 CLI
   url={https://arxiv.org/abs/2405.15793}
 }
 ```
-
-我们的其他项目：
-
-<div align="center">
-  <a href="https://github.com/SWE-agent/SWE-agent"><img src="https://raw.githubusercontent.com/SWE-agent/swe-agent-media/refs/heads/main/media/logos_banners/sweagent_logo_text_below.svg" alt="SWE-agent" height="120px"></a>
-   &nbsp;&nbsp;
-  <a href="https://github.com/SWE-agent/SWE-ReX"><img src="https://raw.githubusercontent.com/SWE-agent/swe-agent-media/refs/heads/main/media/logos_banners/swerex_logo_text_below.svg" alt="SWE-ReX" height="120px"></a>
-   &nbsp;&nbsp;
-  <a href="https://github.com/SWE-bench/SWE-bench"><img src="https://raw.githubusercontent.com/SWE-agent/swe-agent-media/refs/heads/main/media/logos_banners/swebench_logo_text_below.svg" alt="SWE-bench" height="120px"></a>
-  &nbsp;&nbsp;
-  <a href="https://github.com/SWE-bench/SWE-smith"><img src="https://raw.githubusercontent.com/SWE-agent/swe-agent-media/refs/heads/main/media/logos_banners/swesmith_logo_text_below.svg" alt="SWE-smith" height="120px"></a>
-  &nbsp;&nbsp;
-  <a href="https://github.com/codeclash-ai/codeclash"><img src="https://raw.githubusercontent.com/SWE-agent/swe-agent-media/refs/heads/main/media/logos_banners/codeclash_logo_text_below.svg" alt="CodeClash" height="120px"></a>
-  &nbsp;&nbsp;
-  <a href="https://github.com/SWE-bench/sb-cli"><img src="https://raw.githubusercontent.com/SWE-agent/swe-agent-media/refs/heads/main/media/logos_banners/sbcli_logo_text_below.svg" alt="sb-cli" height="120px"></a>
-</div>
