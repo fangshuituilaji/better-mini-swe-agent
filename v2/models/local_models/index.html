@@ -3257,10 +3257,14 @@ See the <a href="../../advanced/global_configuration/">global configuration guid
     <span class="k">def</span><span class="w"> </span><span class="nf">_parse_actions</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">response</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Parse tool calls from the response. Raises FormatError if unknown tool."""</span>
         <span class="n">tool_calls</span> <span class="o">=</span> <span class="n">response</span><span class="o">.</span><span class="n">choices</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">message</span><span class="o">.</span><span class="n">tool_calls</span> <span class="ow">or</span> <span class="p">[]</span>
+        <span class="n">shell_tool</span> <span class="o">=</span> <span class="s2">"powershell"</span> <span class="k">if</span> <span class="s2">"powershell"</span> <span class="ow">in</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_allowed_tools</span> <span class="ow">or</span> <span class="p">{})</span> <span class="k">else</span> <span class="s2">"bash"</span>
         <span class="k">return</span> <span class="n">parse_toolcall_actions</span><span class="p">(</span>
             <span class="n">tool_calls</span><span class="p">,</span>
             <span class="n">format_error_template</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">format_error_template</span><span class="p">,</span>
-            <span class="n">template_kwargs</span><span class="o">=</span><span class="p">{</span><span class="s2">"finish_reason"</span><span class="p">:</span> <span class="n">response</span><span class="o">.</span><span class="n">choices</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">finish_reason</span><span class="p">},</span>
+            <span class="n">template_kwargs</span><span class="o">=</span><span class="p">{</span>
+                <span class="s2">"finish_reason"</span><span class="p">:</span> <span class="n">response</span><span class="o">.</span><span class="n">choices</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">finish_reason</span><span class="p">,</span>
+                <span class="s2">"shell_tool"</span><span class="p">:</span> <span class="n">shell_tool</span><span class="p">,</span>
+            <span class="p">},</span>
             <span class="n">allowed_tools</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_allowed_tools</span><span class="p">,</span>
         <span class="p">)</span>
 
