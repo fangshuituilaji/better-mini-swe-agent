@@ -91,18 +91,17 @@ def test_tui_tool_cards_collapse_expand_and_status():
             chat_input.insert("检查一下环境")
             await pilot.press("enter")
 
-            await _wait_until(lambda: not app._busy and len(app.query(ToolCallCard)) == 3, pilot)
+            await _wait_until(lambda: not app._busy and len(app.query(ToolCallCard)) == 2, pilot)
             cards = list(app.query(ToolCallCard))
-            assert len(cards) == 3
+            assert len(cards) == 2
             assert all(c.collapsed for c in cards)
+            assert len(list(app.query(".assistant-header"))) >= 1
 
             assert cards[0].has_class("success")
             assert "[#4ade80]●[/]" in str(cards[0].title)
             assert "1 行" in str(cards[0].title)
             assert cards[1].has_class("error")
             assert "[#f87171]●[/]" in str(cards[1].title)
-            assert cards[2].has_class("success")
-            assert "[#4ade80]●[/]" in str(cards[2].title)
 
             # Click first two card titles to expand and inspect command + output
             titles = list(app.query("ToolCallCard CollapsibleTitle"))
@@ -164,6 +163,7 @@ def test_tui_multiturn_and_ctrl_j_newline():
             chat_input.insert("继续下一轮")
             await pilot.press("enter")
             await _wait_until(lambda: not app._busy and agent.n_calls == 2, pilot)
+            assert len(list(app.query(ToolCallCard))) == 0
 
             chat_input.insert("/exit")
             await pilot.press("enter")

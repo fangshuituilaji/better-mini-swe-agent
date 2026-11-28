@@ -38,6 +38,16 @@ class TuiAgentConfig(AgentConfig):
     """Enabled by default for TUI chat sessions."""
 
 
+def _is_completion_command(command: str) -> bool:
+    """Return True if command is the standalone task-completion sentinel."""
+    stripped = command.strip()
+    return stripped in (
+        "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+        "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'",
+        'echo "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"',
+    )
+
+
 def _extract_assistant_text(message: dict) -> str:
     """Extract only assistant prose text, excluding tool call payloads."""
     texts: list[str] = []
@@ -189,15 +199,24 @@ class MiniTuiApp(App[None]):
     }
 
     .user-msg {
-        background: #1f1f26;
+        background: #252530;
+        border-left: solid #d97757;
         padding: 0 2;
-        margin: 1 0;
-        color: #f4f4f5;
+        margin: 1 0 1 0;
+        color: #ffffff;
+        text-style: bold;
+    }
+
+    .assistant-header {
+        color: #7dd3fc;
+        text-style: bold;
+        padding: 0 2;
+        margin: 1 0 0 0;
     }
 
     .assistant-msg {
-        margin: 1 0 0 0;
-        padding: 0 2;
+        margin: 0 0 1 0;
+        padding: 0 2 0 4;
         background: transparent;
         color: #e4e4e7;
     }
@@ -438,6 +457,7 @@ class MiniTuiApp(App[None]):
         self._mount_before_status(Static(f"[bold #d97757]❯[/] {escape(text)}", markup=True, classes="user-msg"))
 
     def add_assistant_message(self, text: str) -> None:
+        self._mount_before_status(Static("◆ mini", markup=False, classes="assistant-header"))
         self._mount_before_status(Markdown(text, classes="assistant-msg"))
 
     def add_system_note(self, text: str, *, error: bool = False) -> None:
@@ -448,6 +468,9 @@ class MiniTuiApp(App[None]):
         card = ToolCallCard(command)
         self._mount_before_status(card)
         return card
+
+    def remove_tool_card(self, card: ToolCallCard) -> None:
+        card.remove()
 
     def update_tool_card(self, card: ToolCallCard, **kwargs: Any) -> None:
         card.set_result(**kwargs)
@@ -669,18 +692,22 @@ class TuiAgent(DefaultAgent):
         try:
             for action in actions:
                 cmd = action.get("command", "")
-                last_card = self._call_ui(self._app.add_tool_card, cmd)
+                if _is_completion_command(cmd):
+                    last_card = None
+                else:
+                    last_card = self._call_ui(self._app.add_tool_card, cmd)
                 if self._should_ask_confirmation(cmd):
                     self._call_ui(self._app.show_confirm, cmd)
                     approved, reason = self._confirm_queue.get()
                     if not approved:
-                        self._call_ui(
-                            self._app.update_tool_card,
-                            last_card,
-                            returncode=-1,
-                            output=reason or "用户拒绝执行该命令",
-                            rejected=True,
-                        )
+                        if last_card is not None:
+                            self._call_ui(
+                                self._app.update_tool_card,
+                                last_card,
+                                returncode=-1,
+                                output=reason or "用户拒绝执行该命令",
+                                rejected=True,
+                            )
                         raise UserInterruption(
                             {
                                 "role": "user",
@@ -691,13 +718,14 @@ class TuiAgent(DefaultAgent):
                 self._call_ui(self._app.set_busy, True, "执行命令中...")
                 out = self.env.execute(action)
                 outputs.append(out)
-                self._call_ui(
-                    self._app.update_tool_card,
-                    last_card,
-                    returncode=out.get("returncode"),
-                    output=out.get("output", ""),
-                    exception_info=out.get("exception_info", ""),
-                )
+                if last_card is not None:
+                    self._call_ui(
+                        self._app.update_tool_card,
+                        last_card,
+                        returncode=out.get("returncode"),
+                        output=out.get("output", ""),
+                        exception_info=out.get("exception_info", ""),
+                    )
         except Submitted as e:
             submission = e.messages[0].get("content", "")
             outputs.append(
@@ -711,13 +739,7 @@ class TuiAgent(DefaultAgent):
             if not assistant_text and not submission.strip() and self._empty_submit_retries < 2:
                 self._empty_submit_retries += 1
                 if last_card is not None:
-                    self._call_ui(
-                        self._app.update_tool_card,
-                        last_card,
-                        returncode=0,
-                        output="(正文为空，自动提示补充最终回答)",
-                        submitted=True,
-                    )
+                    self._call_ui(self._app.remove_tool_card, last_card)
                 raise UserInterruption(
                     {
                         "role": "user",
@@ -734,13 +756,7 @@ class TuiAgent(DefaultAgent):
             if not assistant_text and submission.strip():
                 self._call_ui(self._app.add_assistant_message, submission.strip())
             if last_card is not None:
-                self._call_ui(
-                    self._app.update_tool_card,
-                    last_card,
-                    returncode=0,
-                    output=submission,
-                    submitted=True,
-                )
+                self._call_ui(self._app.remove_tool_card, last_card)
             self._wait_for_next_turn_or_submit(e)
         finally:
             result = super().add_messages(
