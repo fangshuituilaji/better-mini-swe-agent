@@ -28,6 +28,7 @@ class ProviderConfig(BaseModel):
     api_key_env: str = ""
     model: str = ""
     models: list[str] = Field(default_factory=list)
+    context_window: int = 0
     extra_headers: dict[str, str] = Field(default_factory=dict)
 
 
@@ -67,6 +68,7 @@ BUILTIN_PROVIDER_PRESETS: dict[str, ProviderConfig] = {
         api_key_env="DEEPSEEK_API_KEY",
         model="deepseek-chat",
         models=["deepseek-chat", "deepseek-reasoner"],
+        context_window=1_000_000,
     ),
     "openai": ProviderConfig(
         name="OpenAI",
@@ -299,6 +301,8 @@ def build_model_config_from_provider(
 
     if provider.base_url.strip() and "cost_tracking" not in cfg and "MSWEA_COST_TRACKING" not in os.environ:
         cfg["cost_tracking"] = "ignore_errors"
+    if provider.context_window > 0 and "context_window" not in cfg:
+        cfg["context_window"] = provider.context_window
     return cfg
 
 

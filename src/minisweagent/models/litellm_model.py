@@ -50,6 +50,8 @@ class LitellmModelConfig(BaseModel):
     """Optional provider ID resolved from settings.json for display purposes."""
     timeout: int = 120
     """Request timeout in seconds for completion/streaming calls."""
+    context_window: int = 0
+    """Optional context window override (tokens) for compaction and TUI usage display."""
 
 
 class LitellmModel:

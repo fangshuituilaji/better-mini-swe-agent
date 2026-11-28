@@ -27,11 +27,10 @@ from textual.widgets import Button, Collapsible, Input, Markdown, OptionList, Se
 from textual.widgets._markdown import MarkdownStream
 from textual.widgets.option_list import Option
 
-from minisweagent.agents.compaction import compact_messages, should_compact
+from minisweagent.agents.compaction import compact_messages, format_context_usage, should_compact
 from minisweagent.agents.default import AgentConfig, DefaultAgent
 from minisweagent.exceptions import LimitsExceeded, Submitted, TimeExceeded, UserInterruption
 from minisweagent.tools import create_tool_registry
-from minisweagent.tools.safety import assess_tool_action
 
 _tui_active = False
 
@@ -833,10 +832,30 @@ class MiniTuiApp(App[None]):
         border: none;
     }
 
+    #bottom-meta {
+        height: 1;
+        padding: 0 1;
+    }
+
     #hint-bar {
+        width: 1fr;
         height: 1;
         color: #71717a;
-        padding: 0 1;
+    }
+
+    #context-usage {
+        width: auto;
+        height: 1;
+        color: #71717a;
+    }
+
+    #context-usage.warn {
+        color: #fbbf24;
+    }
+
+    #context-usage.danger {
+        color: #f87171;
+        text-style: bold;
     }
 
     #jump-bar {
@@ -907,11 +926,13 @@ class MiniTuiApp(App[None]):
             with Horizontal(id="input-box"):
                 yield Static("❯", id="input-prompt")
                 yield ChatInput(id="chat-input")
-            yield Static(
-                "Enter 发送 · Shift+Enter 换行 · 点击卡片展开/收起 · /provider 模型 · /tools 工具API · /y 自动 · /c 确认 · /exit 退出",
-                id="hint-bar",
-                markup=False,
-            )
+            with Horizontal(id="bottom-meta"):
+                yield Static(
+                    "Enter 发送 · Shift+Enter 换行 · 点击卡片展开/收起 · /provider 模型 · /tools 工具API · /compact · /new · /exit",
+                    id="hint-bar",
+                    markup=False,
+                )
+                yield Static(self._format_context_bar()[0], id="context-usage", markup=False)
 
     def _format_top_bar(self) -> str:
         cfg = getattr(self.agent.model, "config", None)
@@ -933,8 +954,30 @@ class MiniTuiApp(App[None]):
             f"[#52525b]·[/]  [#71717a]${self.agent.cost:.2f}[/]"
         )
 
+    def _format_context_bar(self) -> tuple[str, float]:
+        cfg = getattr(self.agent.model, "config", None)
+        model_name = getattr(cfg, "model_name", "") or ""
+        context_window = getattr(cfg, "context_window", 0) or 0
+        if not context_window:
+            from minisweagent.config.providers import get_active_provider
+
+            if resolved := get_active_provider():
+                context_window = resolved[1].context_window
+        return format_context_usage(self.agent.messages, model_name=model_name, context_window=context_window)
+
+    def refresh_context_usage(self) -> None:
+        label, ratio = self._format_context_bar()
+        widget = self.query_one("#context-usage", Static)
+        widget.update(label)
+        widget.remove_class("warn", "danger")
+        if ratio >= 0.90:
+            widget.add_class("danger")
+        elif ratio >= 0.75:
+            widget.add_class("warn")
+
     def refresh_top_bar(self) -> None:
         self.query_one("#top-bar", Static).update(self._format_top_bar())
+        self.refresh_context_usage()
 
     def on_mount(self) -> None:
         global _tui_active
@@ -1559,8 +1602,10 @@ class TuiAgent(DefaultAgent):
                         return
 
     def query(self) -> dict:
-        model_name = getattr(getattr(self.model, "config", None), "model_name", "")
-        if should_compact(self.messages, model_name=model_name):
+        cfg = getattr(self.model, "config", None)
+        model_name = getattr(cfg, "model_name", "")
+        context_window = getattr(cfg, "context_window", 0) or 0
+        if should_compact(self.messages, model_name=model_name, context_window=context_window):
             if self.compact_context() and self._app is not None:
                 self._call_ui(self._app.add_system_note, "上下文接近窗口上限，已自动压缩早期历史。")
 
@@ -1734,14 +1779,8 @@ class TuiAgent(DefaultAgent):
                         summary=summary,
                         input_preview=preview,
                     )
-                cwd = getattr(getattr(self.env, "config", None), "cwd", "") or os.getcwd()
-                risk = assess_tool_action(action, cwd)
-                if risk.requires_confirmation or self._should_ask_confirmation(action):
+                if self._should_ask_confirmation(action):
                     confirm_text = spec.input_text(args) if spec else cmd
-                    if risk.requires_confirmation:
-                        confirm_text = f"⚠ 高危操作强制确认: {risk.reason}\n{confirm_text}"
-                        if risk.script_preview:
-                            confirm_text += f"\n--- 脚本摘要 ---\n{risk.script_preview}"
                     self._call_ui(self._app.show_confirm, confirm_text)
                     approved, reason = self._confirm_queue.get()
                     if not approved:

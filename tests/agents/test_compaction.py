@@ -1,6 +1,27 @@
 """Tests for token-threshold context compaction."""
 
-from minisweagent.agents.compaction import compact_messages, estimate_messages_tokens, should_compact
+from minisweagent.agents.compaction import (
+    compact_messages,
+    estimate_messages_tokens,
+    format_context_usage,
+    get_context_window,
+    should_compact,
+)
+
+
+def test_get_context_window_and_format_usage():
+    assert get_context_window("openai/deepseek-chat") == 1_000_000
+    assert get_context_window("deepseek/deepseek-reasoner") == 1_000_000
+    assert get_context_window("openai/gpt-4o") >= 128_000
+    assert get_context_window("custom/model", override=256_000) == 256_000
+
+    label, ratio = format_context_usage(
+        [{"role": "user", "content": "hi", "extra": {"usage": {"total_tokens": 12_400}}}],
+        model_name="openai/deepseek-chat",
+    )
+    assert "上下文" in label
+    assert "/ 1.0M" in label
+    assert 0.01 < ratio < 0.02
 
 
 def test_estimate_and_should_compact():

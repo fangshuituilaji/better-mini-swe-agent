@@ -40,19 +40,55 @@ def estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
 
 
 def get_context_window(model_name: str, override: int = 0) -> int:
-    """Resolve model context window size with safe fallback."""
+    """Resolve model context window (max input tokens), aligning DeepSeek official 1M."""
     if override > 0:
         return override
+    lower = (model_name or "").lower()
+    if "deepseek-chat" in lower or "deepseek-reasoner" in lower:
+        return 1_000_000
     if model_name:
         try:
             import litellm
 
-            max_tokens = litellm.get_max_tokens(model_name)
-            if isinstance(max_tokens, int) and max_tokens > 0:
-                return max_tokens
+            candidates = [model_name]
+            if model_name.startswith("openai/"):
+                candidates.append(model_name[len("openai/") :])
+            for cand in candidates:
+                try:
+                    info = litellm.get_model_info(cand)
+                    max_in = info.get("max_input_tokens")
+                    if isinstance(max_in, int) and max_in > 0:
+                        return max_in
+                except Exception:
+                    continue
         except Exception:
             pass
     return _DEFAULT_CONTEXT_WINDOW
+
+
+def format_token_count(tokens: int) -> str:
+    """Format token counts cleanly (e.g. 1.0M, 128k, 12.4k, 850)."""
+    if tokens >= 1_000_000:
+        return f"{tokens / 1_000_000:.1f}M"
+    if tokens >= 100_000:
+        return f"{round(tokens / 1024)}k"
+    if tokens >= 1_000:
+        return f"{tokens / 1_000:.1f}k"
+    return str(tokens)
+
+
+def format_context_usage(
+    messages: list[dict[str, Any]],
+    *,
+    model_name: str,
+    context_window: int = 0,
+) -> tuple[str, float]:
+    """Return (display_label, usage_ratio) for the TUI bottom bar."""
+    used = estimate_messages_tokens(messages) if messages else 0
+    window = get_context_window(model_name, override=context_window)
+    ratio = min(1.0, used / window) if window > 0 else 0.0
+    label = f"上下文 {format_token_count(used)} / {format_token_count(window)} ({ratio * 100:.1f}%)"
+    return label, ratio
 
 
 def should_compact(
