@@ -46,11 +46,35 @@ class InteractiveAgent(DefaultAgent):
         # Extend supermethod to print messages
         for msg in messages:
             role, content = msg.get("role") or msg.get("type", "unknown"), get_content_string(msg)
-            if self.config.chat_mode and (
-                role == "system"
-                or (role == "user" and msg.get("extra", {}).get("interrupt_type") in (None, "UserNewTask"))
-            ):
-                continue
+            if self.config.chat_mode:
+                if role == "system" or (
+                    role == "user" and msg.get("extra", {}).get("interrupt_type") in (None, "UserNewTask", "FormatError")
+                ):
+                    continue
+                if role == "exit" and not content.strip():
+                    continue
+                if role == "tool":
+                    extra = msg.get("extra", {})
+                    if extra.get("returncode") == -1 and extra.get("exception_info") == "action was not executed":
+                        continue
+                    raw_output = extra.get("raw_output")
+                    if raw_output is None:
+                        raw_output = content
+                    rc = extra.get("returncode")
+                    exc = extra.get("exception_info")
+                    parts = [p for p in (exc, str(raw_output).rstrip()) if p]
+                    body = "\n".join(parts)
+                    if rc in (None, 0) and not body:
+                        continue
+                    header = "\n[dim]Tool:[/dim]\n" if rc in (None, 0) else f"\n[dim]Tool (exit {rc}):[/dim]\n"
+                    console.print(header, end="", highlight=False)
+                    if body:
+                        console.print(body, highlight=False, markup=False)
+                    continue
+                if role == "assistant":
+                    console.print("\n[bold red]mini-swe-agent[/bold red]:\n", end="", highlight=False)
+                    console.print(content, highlight=False, markup=False)
+                    continue
             if role == "assistant":
                 console.print(
                     f"\n[red][bold]mini-swe-agent[/bold] (step [bold]{self.n_calls}[/bold], [bold]${self.cost:.2f}[/bold]):[/red]\n",
@@ -116,7 +140,8 @@ class InteractiveAgent(DefaultAgent):
     def step(self) -> list[dict]:
         # Override the step method to handle user interruption
         try:
-            console.print(Rule())
+            if not self.config.chat_mode:
+                console.print(Rule())
             return super().step()
         except KeyboardInterrupt:
             interruption_message = self._prompt_and_handle_slash_commands(

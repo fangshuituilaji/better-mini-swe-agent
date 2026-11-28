@@ -68,7 +68,6 @@ def main(
     configure_if_first_time()
 
     # Build the config from the command line arguments
-    console.print(f"Building agent config from specs: [bold green]{config_spec}[/bold green]")
     configs = [get_config_from_spec(spec) for spec in config_spec]
     configs.append({
         "run": {
@@ -90,6 +89,12 @@ def main(
         },
     })
     config = recursive_merge(*configs)
+    if config.get("agent", {}).get("chat_mode"):
+        import litellm
+
+        litellm.suppress_debug_info = True
+    else:
+        console.print(f"Building agent config from specs: [bold green]{config_spec}[/bold green]")
 
     if (run_task := config.get("run", {}).get("task", UNSET)) is UNSET:
         if config.get("agent", {}).get("chat_mode"):

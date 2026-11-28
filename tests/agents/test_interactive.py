@@ -1303,8 +1303,8 @@ def test_chat_mode_multiturn_and_exit():
     assert info_eof["submission"] == "eof\n"
 
 
-def test_chat_mode_suppresses_system_user_prints_but_shows_format_error():
-    """Test chat_mode hides System/User prompts while still printing FormatError messages."""
+def test_chat_mode_clean_terminal_output():
+    """Test chat_mode hides Rule, System/User/FormatError noise, XML tags, and empty Exit/not_executed."""
     config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
     format_err = FormatError(
         {
@@ -1313,6 +1313,7 @@ def test_chat_mode_suppresses_system_user_prints_but_shows_format_error():
             "extra": {"interrupt_type": "FormatError"},
         }
     )
+
     class _FormatErrorOnceModel(DeterministicToolcallModel):
         _raised = False
 
@@ -1324,7 +1325,10 @@ def test_chat_mode_suppresses_system_user_prints_but_shows_format_error():
 
     model = _FormatErrorOnceModel(
         outputs=make_tc_model(
-            [("Recovered", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'ok'"}])]
+            [
+                ("Checking", [{"command": "echo 'hello from bash'"}]),
+                ("All done", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'"}]),
+            ]
         ).config.outputs
     )
     with mock_prompts(["/exit"]):
@@ -1336,8 +1340,16 @@ def test_chat_mode_suppresses_system_user_prints_but_shows_format_error():
             )
             info = agent.run("UNIQUE_INITIAL_PROMPT")
     assert info["exit_status"] == "Submitted"
-    assert agent.n_calls == 2
+    assert agent.n_calls == 3
     printed = "\n".join(str(c) for c in mock_print.call_args_list)
+    assert "Rule(" not in printed
     assert "System:" not in printed
     assert "UNIQUE_INITIAL_PROMPT" not in printed
-    assert "No tool calls found" in printed
+    assert "No tool calls found" not in printed
+    assert "<returncode>" not in printed
+    assert "<output>" not in printed
+    assert "action was not executed" not in printed
+    assert "Exit:" not in printed
+    assert "Checking" in printed
+    assert "echo 'hello from bash'" in printed
+    assert "hello from bash" in printed
