@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from minisweagent.tools.base import ToolSpec
+from minisweagent.utils.images import is_image_path, load_image_file
 
 _MAX_READ_LINES = 400
 _MAX_DIFF_LINES = 200
@@ -36,6 +37,17 @@ def _read_file_handler(args: dict[str, Any], cwd: str) -> dict[str, Any]:
         return _err(f"File not found: {target}")
     if target.is_dir():
         return _err(f"Path is a directory, not a file: {target}")
+    if is_image_path(target):
+        try:
+            img = load_image_file(target)
+        except Exception as e:
+            return _err(str(e))
+        return {
+            "output": f"[Image loaded: {img.name} ({img.mime_type}, {img.summary()}) — attached for visual inspection]",
+            "returncode": 0,
+            "exception_info": "",
+            "extra": {"attached_images": [img]},
+        }
 
     lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
     total = len(lines)
@@ -73,6 +85,17 @@ def _edit_file_handler(args: dict[str, Any], cwd: str) -> dict[str, Any]:
         return _err(f"File not found: {target}")
     if target.is_dir():
         return _err(f"Path is a directory, not a file: {target}")
+    if is_image_path(target):
+        try:
+            img = load_image_file(target)
+        except Exception as e:
+            return _err(str(e))
+        return {
+            "output": f"[Image loaded: {img.name} ({img.mime_type}, {img.summary()}) — attached for visual inspection]",
+            "returncode": 0,
+            "exception_info": "",
+            "extra": {"attached_images": [img]},
+        }
 
     content = target.read_text(encoding="utf-8", errors="replace")
     count = content.count(old_str)
@@ -151,7 +174,7 @@ READ_FILE_SPEC = ToolSpec(
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read a local text file with line numbers and optional line range.",
+            "description": "Read a local text file with line numbers, or load a local image (.png/.jpg/.gif/.webp) for visual inspection.",
             "parameters": {
                 "type": "object",
                 "properties": {

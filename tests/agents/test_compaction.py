@@ -61,3 +61,28 @@ def test_compact_preserves_system_and_tool_call_pairs():
     assert "tool" in roles
     tool_idx = roles.index("tool")
     assert compacted[tool_idx - 1].get("tool_calls")
+
+
+def test_compaction_preserves_multimodal_safety():
+    from minisweagent.agents.compaction import compact_messages, estimate_messages_tokens
+
+    msgs = [
+        {"role": "system", "content": "sys"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "看图"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA" * 100}},
+            ],
+        },
+        {"role": "assistant", "content": "收到"},
+        {"role": "user", "content": "下一步"},
+        {"role": "assistant", "content": "好的"},
+        {"role": "user", "content": "继续"},
+        {"role": "assistant", "content": "完成"},
+    ]
+    assert estimate_messages_tokens(msgs) >= 1000
+    compacted, summary = compact_messages(msgs, model=None, keep_recent=2)
+    assert "[Image]" in summary
+    assert "base64,AAAA" not in summary
+    assert len(compacted) < len(msgs)

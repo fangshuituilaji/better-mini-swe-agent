@@ -1126,3 +1126,132 @@ def test_tui_effort_command_hot_switch_and_top_bar(tmp_path, monkeypatch):
             await pilot.pause()
 
     asyncio.run(scenario())
+
+
+def test_tui_image_paste_command_and_read_file_vision_flow(tmp_path):
+    import base64
+    from types import SimpleNamespace
+
+    from textual import events
+    from textual.widgets import Static
+
+    from minisweagent.environments.local import LocalEnvironment
+    from minisweagent.models.utils.actions_toolcall import format_toolcall_observation_messages
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+    )
+    img1 = tmp_path / "pasted.png"
+    img2 = tmp_path / "tool_img.png"
+    img1.write_bytes(png_bytes)
+    img2.write_bytes(png_bytes)
+
+    class VisionModel:
+        supports_streaming = True
+
+        def __init__(self):
+            self.config = SimpleNamespace(model_name="vision-model", provider_id="p", context_window=0, reasoning_effort="high")
+            self.seen_messages = []
+            self.calls = 0
+
+        def query(self, messages, on_stream_event=None, cancel_event=None, **kwargs):
+            self.calls += 1
+            self.seen_messages.append([dict(m) for m in messages])
+            if self.calls == 1:
+                return {
+                    "role": "assistant",
+                    "content": "读取工具图片",
+                    "extra": {
+                        "actions": [
+                            {"tool_name": "read_file", "tool_call_id": "rf_1", "args": {"path": "tool_img.png"}}
+                        ],
+                        "cost": 0.0,
+                    },
+                }
+            return {
+                "role": "assistant",
+                "content": "两张图都看到了",
+                "extra": {
+                    "actions": [
+                        {
+                            "command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+                            "tool_name": "bash",
+                            "tool_call_id": "done_1",
+                            "args": {"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"},
+                        }
+                    ],
+                    "cost": 0.0,
+                },
+            }
+
+        def format_message(self, **kwargs):
+            return kwargs
+
+        def get_template_vars(self, **kwargs):
+            return {"model_name": "vision-model"}
+
+        def serialize(self):
+            return {"info": {"config": {"model": {"model_name": "vision-model"}}}}
+
+        def format_observation_messages(self, message, outputs, template_vars=None):
+            return format_toolcall_observation_messages(
+                actions=message.get("extra", {}).get("actions", []),
+                outputs=outputs,
+                observation_template="{{ output.output }}",
+                template_vars=template_vars,
+            )
+
+    model = VisionModel()
+    agent = TuiAgent(
+        model=model,
+        env=LocalEnvironment(cwd=str(tmp_path)),
+        system_template="sys",
+        instance_template="{{task}}",
+        tools=["bash", "read_file"],
+        mode="yolo",
+        confirm_exit=True,
+        cost_limit=0.0,
+        step_limit=0,
+    )
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            image_bar = app.query_one("#image-bar", Static)
+
+            # 1. Paste image path -> attaches to #image-bar, then /clearimg clears it
+            chat_input.post_message(events.Paste(str(img1)))
+            await pilot.pause()
+            assert "pasted.png" in str(image_bar.render())
+            chat_input.insert("/clearimg")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert "pasted.png" not in str(image_bar.render())
+
+            # 2. Paste again + send question -> model sees user multimodal image_url,
+            #    then calls read_file("tool_img.png") -> model sees second image_url
+            chat_input.post_message(events.Paste(str(img1)))
+            await pilot.pause()
+            chat_input.insert("这张图是什么？")
+            await pilot.press("enter")
+            await _wait_until(lambda: not app._busy and model.calls >= 2, pilot)
+
+            first_user = model.seen_messages[0][1]
+            assert isinstance(first_user["content"], list)
+            assert first_user["content"][1]["type"] == "image_url"
+
+            second_turn_msgs = model.seen_messages[1]
+            assert any(
+                m.get("role") == "user"
+                and isinstance(m.get("content"), list)
+                and any(p.get("type") == "image_url" for p in m["content"])
+                for m in second_turn_msgs[2:]
+            )
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())

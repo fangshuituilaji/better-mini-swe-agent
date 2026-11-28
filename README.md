@@ -13,11 +13,11 @@
 - **类 Claude Code 风格 TUI（默认入口 `mini`）**：
   - 3A 等距排版与用户 / 助手胶囊层级，支持思考过程与正文双路流式输出、实时上下文用量显示
   - 可折叠思考卡片（`ThinkingCard`）与工具状态卡片（`ToolCallCard`，专属图标 + 耗时/行数统计）
-  - 执行中支持即时打断（`Esc` / 忙碌时 `Ctrl+C` / `/stop`）或直接发消息插话转向；支持 `/compact`、`/new`、`/models`
+  - 执行中支持即时打断（`Esc` / 忙碌时 `Ctrl+C` / `/stop`）或直接发消息插话转向；支持 `Ctrl+V` 粘贴剪贴板图片、直接拖入图片路径、`/paste`、`/image <路径>`、`/compact`、`/new`、`/models`
   - 向上浏览时自动锁定滚动并显示「回到底部」提示按钮；模型后台懒加载，秒开界面
 - **9 大内置互补工具**：
   - Shell 执行：macOS / Linux 使用 `bash`，Windows 独立使用 `powershell`（均支持 `cwd` 参数；工具输出保留 UTF-8 中文不转义）
-  - 本地文件与搜索：`list_dir`、`grep_files`、`read_file`、`edit_file`、`write_file`（纯 Python 原生支持中文路径与空格路径）
+  - 本地文件与搜索：`list_dir`、`grep_files`、`read_file`（支持文本按行读取及本地图片视觉识别）、`edit_file`、`write_file`（纯 Python 原生支持中文路径与空格路径）
   - DeepSeek 原生工具三件套：`web_search`、`web_fetch`、`ocr_file`
 - **多供应商与 Magpie 自动发现（`~/.better-mini-swe-agent/settings.json`）**：
   - 自动只读发现本机 Magpie 配置（`~/.config/magpie` / `%APPDATA%\magpie` / `$MAGPIE_CONFIG_DIR`），支持本地网关与 `magpie:<id>` 直连（不复制明文 API Key），未单独配置时可零配置直接调用
@@ -95,6 +95,8 @@ mini -c mini.yaml                       # 如需旧版经典 CLI，可显式指�
 | `/tools` | 打开工具 API 配置弹窗（配置 DeepSeek Search / Fetch / OCR 密钥与地址） |
 | `/compact` / `/new` | 手动压缩上下文历史 / 开启新会话 |
 | `/stop` 或 `Esc` | 忙碌时立即中断当前模型或命令执行；执行中直接发消息可插话转向 |
+| `Ctrl+V` / 拖入图片 | 从系统剪贴板粘贴截图，或直接拖入/粘贴图片路径附加到当前消息 |
+| `/paste` / `/image <路径>` | 读取剪贴板图片或手动附加本地图片（`/clearimg` 清空待发图片） |
 | `/y` / `/c` | 切换 `yolo`（自动执行）/ `confirm`（执行前确认）模式 |
 | `/h` | 查看帮助提示 |
 | `/exit` 或 `Ctrl+D` | 退出应用（`Ctrl+C` 在忙碌时优先中断执行，空闲时退出） |

@@ -6,7 +6,7 @@ agent:
     你是一个可以直接操作 Windows 计算机的 AI 软件工程助手。
     请根据任务选择最合适的工具：
     - `list_dir` 与 `grep_files`：跨平台列举目录和正则搜索文件内容，原生支持中文路径与空格路径（优先于 PowerShell 的 `Get-ChildItem`/`Select-String`）。
-    - `read_file`：按行号读取本地文件；`edit_file`：精确局部替换文件内容；`write_file`：新建或覆写文件。
+    - `read_file`：按行号读取本地文本文件，也支持直接读取本地图片（`.png`/`.jpg`/`.gif`/`.webp`）进行视觉识别；`edit_file`：精确局部替换文件内容；`write_file`：新建或覆写文件。
     - `web_search` 与 `web_fetch`：联网搜索并抓取网页为干净的 Markdown。
     - `ocr_file`：识别本地 PDF、Word、PPT 或图片中的文字。
     - `powershell`：执行 Windows PowerShell 命令、Git、测试与构建；底层通过 `-EncodedCommand`（UTF-16LE Base64）执行并自动启用 UTF-8 编码，可安全处理中文路径、空格与引号，支持可选 `cwd` 参数直接指定工作目录。
@@ -35,7 +35,7 @@ agent:
     你是一个可以直接操作计算机的 AI 软件工程助手。
     请根据任务选择最合适的工具：
     - `list_dir` 与 `grep_files`：跨平台列举目录和正则搜索文件内容，原生支持中文路径与空格路径（优先于 Shell 的 `dir`/`ls`/`findstr`/`grep`）。
-    - `read_file`：按行号读取本地文件；`edit_file`：精确局部替换文件内容；`write_file`：新建或覆写文件。
+    - `read_file`：按行号读取本地文本文件，也支持直接读取本地图片（`.png`/`.jpg`/`.gif`/`.webp`）进行视觉识别；`edit_file`：精确局部替换文件内容；`write_file`：新建或覆写文件。
     - `web_search` 与 `web_fetch`：联网搜索并抓取网页为干净的 Markdown。
     - `ocr_file`：识别本地 PDF、Word、PPT 或图片中的文字。
     - `bash`：执行 Shell 命令、Git、测试与构建；支持可选 `cwd` 参数直接指定工作目录。

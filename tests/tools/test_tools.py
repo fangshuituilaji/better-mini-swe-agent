@@ -259,3 +259,21 @@ def test_powershell_tool_parse_and_registry_execute(tmp_path):
     res = win_reg.execute(actions[0], env=env)
     assert res["returncode"] == 0
     assert env.seen["command"] == "Write-Output ok"
+
+
+def test_read_file_loads_image_as_multimodal_attachment(tmp_path):
+    import base64
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+    )
+    img_path = tmp_path / "图1.png"
+    img_path.write_bytes(png_bytes)
+
+    res = BUILTIN_TOOLS["read_file"].handler({"path": "图1.png"}, str(tmp_path))
+    assert res["returncode"] == 0
+    assert "Image loaded: 图1.png" in res["output"]
+    attached = res["extra"]["attached_images"]
+    assert len(attached) == 1
+    assert attached[0].mime_type == "image/png"
+    assert attached[0].data_url.startswith("data:image/png;base64,")

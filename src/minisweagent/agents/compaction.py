@@ -20,10 +20,28 @@ def _message_text_len(msg: dict[str, Any]) -> int:
     elif isinstance(content, list):
         for item in content:
             if isinstance(item, dict):
-                total += len(str(item.get("text", "")))
+                if item.get("type") == "image_url":
+                    total += 3000
+                else:
+                    total += len(str(item.get("text", "")))
     if tc := msg.get("tool_calls"):
         total += len(str(tc))
     return total
+
+
+def _extract_compact_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                if item.get("type") == "image_url":
+                    parts.append("[Image]")
+                elif txt := item.get("text"):
+                    parts.append(str(txt))
+        return " ".join(parts)
+    return str(content)
 
 
 def estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
@@ -122,9 +140,7 @@ def _deterministic_digest(middle: list[dict[str, Any]]) -> str:
     lines: list[str] = ["### 上下文压缩摘要（自动归档）"]
     for msg in middle:
         role = msg.get("role", "unknown")
-        content = msg.get("content", "")
-        snippet = content if isinstance(content, str) else str(content)
-        snippet = " ".join(snippet.split())
+        snippet = " ".join(_extract_compact_text(msg.get("content", "")).split())
         if snippet:
             lines.append(f"- [{role}] {snippet[:180]}{'...' if len(snippet) > 180 else ''}")
     return "\n".join(lines[:24])
@@ -153,8 +169,7 @@ def compact_messages(
         try:
             transcript_parts = []
             for m in middle:
-                c = m.get("content", "")
-                txt = c if isinstance(c, str) else str(c)
+                txt = _extract_compact_text(m.get("content", ""))
                 transcript_parts.append(f"[{m.get('role', 'msg')}]: {txt[:1200]}")
             prompt_msgs = [
                 {"role": "system", "content": _COMPACTION_SYSTEM_PROMPT},

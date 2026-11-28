@@ -8,10 +8,12 @@ import inspect
 import os
 import queue
 import re
+import shlex
 import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, NoReturn
@@ -32,6 +34,22 @@ from minisweagent.agents.compaction import compact_messages, format_context_usag
 from minisweagent.agents.default import AgentConfig, DefaultAgent
 from minisweagent.exceptions import LimitsExceeded, Submitted, TimeExceeded, UserInterruption
 from minisweagent.tools import SHELL_TOOL_NAMES, create_tool_registry
+from minisweagent.utils.images import (
+    AttachedImage,
+    build_multimodal_content,
+    build_user_message,
+    extract_pasted_image_paths,
+    load_image_file,
+    read_clipboard_image,
+)
+
+
+@dataclass(frozen=True)
+class UserTurn:
+    """User submission carrying optional text and attached images."""
+
+    text: str = ""
+    images: tuple[AttachedImage, ...] = field(default_factory=tuple)
 
 _tui_active = False
 
@@ -104,7 +122,7 @@ def _extract_assistant_text(message: dict) -> str:
 
 
 class ChatInput(TextArea):
-    """Multi-line input box: Enter submits, Ctrl+J / Shift+Enter inserts newline."""
+    """Multi-line input box: Enter submits, Ctrl+J / Shift+Enter inserts newline, Ctrl+V / drag-drop attaches images."""
 
     class Submitted(Message):
         """Posted when the user presses Enter to submit."""
@@ -113,16 +131,29 @@ class ChatInput(TextArea):
             self.text = text
             super().__init__()
 
+    class ImagePasted(Message):
+        """Posted when an image is pasted from clipboard or dropped as a file path."""
+
+        def __init__(self, images: list[AttachedImage]) -> None:
+            self.images = images
+            super().__init__()
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(
             soft_wrap=True,
             show_line_numbers=False,
             highlight_cursor_line=False,
-            placeholder="输入消息，或输入 /provider、/tools、/h ...",
+            placeholder="输入消息，Ctrl+V/拖入图片，或 /provider、/models、/h ...",
             **kwargs,
         )
 
     async def _on_key(self, event: events.Key) -> None:
+        if event.key == "ctrl+v":
+            if (img := read_clipboard_image()) is not None:
+                event.stop()
+                event.prevent_default()
+                self.post_message(self.ImagePasted([img]))
+                return
         if event.key == "ctrl+c" and not self.selected_text:
             event.stop()
             event.prevent_default()
@@ -149,6 +180,22 @@ class ChatInput(TextArea):
             self.insert("\n")
             return
         await super()._on_key(event)
+
+    async def _on_paste(self, event: events.Paste) -> None:
+        paths = extract_pasted_image_paths(event.text)
+        if paths:
+            loaded: list[AttachedImage] = []
+            for p in paths:
+                try:
+                    loaded.append(load_image_file(p))
+                except Exception:
+                    continue
+            if loaded:
+                event.stop()
+                event.prevent_default()
+                self.post_message(self.ImagePasted(loaded))
+                return
+        await super()._on_paste(event)
 
 
 class ThinkingCard(Collapsible):
@@ -875,6 +922,19 @@ class MiniTuiApp(App[None]):
         background: #141417;
     }
 
+    #image-bar {
+        display: none;
+        background: #1e1b2e;
+        color: #c4b5fd;
+        padding: 0 1;
+        margin-bottom: 0;
+        height: auto;
+    }
+
+    #image-bar.visible {
+        display: block;
+    }
+
     #input-box {
         height: auto;
         background: #1a1a20;
@@ -988,6 +1048,7 @@ class MiniTuiApp(App[None]):
         self._has_unread_below = False
         self._worker_thread: threading.Thread | None = None
         self._md_streams: dict[int, MarkdownStream] = {}
+        self._pending_images: list[AttachedImage] = []
 
     def compose(self) -> ComposeResult:
         yield Static(self._format_top_bar(), id="top-bar", markup=True)
@@ -1001,12 +1062,13 @@ class MiniTuiApp(App[None]):
         with Vertical(id="input-dock"):
             with Horizontal(id="jump-bar"):
                 yield Button("↓ 回到底部", id="jump-bottom", compact=True, flat=True)
+            yield Static("", id="image-bar", markup=False)
             with Horizontal(id="input-box"):
                 yield Static("❯", id="input-prompt")
                 yield ChatInput(id="chat-input")
             with Horizontal(id="bottom-meta"):
                 yield Static(
-                    "Enter 发送(执行中可插话) · Shift+Enter 换行 · Esc 中断 · /provider · /tools · /compact · /new · /exit",
+                    "Enter 发送 · Shift+Enter 换行 · Ctrl+V 贴图 · Esc 中断 · /provider · /tools · /effort · /exit",
                     id="hint-bar",
                     markup=False,
                 )
@@ -1131,8 +1193,39 @@ class MiniTuiApp(App[None]):
         scroll.mount(widget, before=status)
         self._maybe_follow_bottom(was_following, mark_unread=True)
 
-    def add_user_message(self, text: str) -> None:
-        self._mount_before_status(Static(f"[bold #d97757]❯[/] {escape(text)}", markup=True, classes="user-msg"))
+    def _refresh_image_bar(self) -> None:
+        bar = self.query_one("#image-bar", Static)
+        if not self._pending_images:
+            bar.update("")
+            bar.remove_class("visible")
+            return
+        chips = " · ".join(f"🖼️ {img.summary()}" for img in self._pending_images)
+        bar.update(f"待发图片 ({len(self._pending_images)}): {chips}  [Enter 发送 · /clearimg 清空]")
+        bar.add_class("visible")
+
+    def _attach_images(self, images: list[AttachedImage]) -> None:
+        if not images:
+            return
+        self._pending_images.extend(images)
+        self._refresh_image_bar()
+        self.query_one("#chat-input", ChatInput).focus()
+
+    def _clear_pending_images(self) -> None:
+        self._pending_images.clear()
+        self._refresh_image_bar()
+
+    def on_chat_input_image_pasted(self, event: ChatInput.ImagePasted) -> None:
+        self._attach_images(event.images)
+
+    def add_user_message(self, text: str, images: list[AttachedImage] | None = None) -> None:
+        parts: list[str] = []
+        if text.strip():
+            parts.append(escape(text))
+        if images:
+            chips = " ".join(f"[#c4b5fd]\\[🖼️ {escape(img.name)}][/]" for img in images)
+            parts.append(chips)
+        body = "\n".join(parts) or "[#c4b5fd]\\[🖼️ 图片][/]"
+        self._mount_before_status(Static(f"[bold #d97757]❯[/] {body}", markup=True, classes="user-msg"))
 
     def add_assistant_message(self, text: str) -> None:
         capsule = Vertical(
@@ -1286,7 +1379,7 @@ class MiniTuiApp(App[None]):
     def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
         text = event.text.strip()
         chat_input = self.query_one("#chat-input", ChatInput)
-        if not text:
+        if not text and not self._pending_images:
             return
         if text in {"/exit", "/quit"}:
             chat_input.clear()
@@ -1309,9 +1402,43 @@ class MiniTuiApp(App[None]):
         if text == "/h":
             chat_input.clear()
             self.add_system_note(
-                "可用命令：/provider (或 /p) 模型供应商 · /models 查看模型 · /model <名称> 切换模型 · /effort <档位> 思考强度 · /tools 工具API · /compact 压缩上下文 · /new 新会话 · /stop 停止(或 Esc) · /y 自动 · /c 确认 · /exit 退出 · 执行中发消息可直接插话"
+                "可用命令：/provider (或 /p) 模型供应商 · /models 查看模型 · /model <名称> 切换模型 · /effort <档位> 思考强度 · /paste 粘贴剪贴板图片 · /image <路径> 附加图片 · /clearimg 清空待发图片 · /tools 工具API · /compact 压缩上下文 · /new 新会话 · /stop 停止(或 Esc) · /y 自动 · /c 确认 · /exit 退出"
             )
             return
+        if text == "/paste":
+            chat_input.clear()
+            if (img := read_clipboard_image()) is not None:
+                self._attach_images([img])
+            else:
+                self.add_system_note("剪贴板中未检测到图片；可直接拖入图片路径或使用 /image <图片路径>。")
+            return
+        if text == "/clearimg":
+            chat_input.clear()
+            self._clear_pending_images()
+            self.add_system_note("已清空待发图片。")
+            return
+        if text.startswith("/image ") or text.startswith("/img "):
+            chat_input.clear()
+            rest = text.split(None, 1)[1].strip()
+            try:
+                tokens = shlex.split(rest)
+            except ValueError:
+                tokens = [rest]
+            if not tokens:
+                self.add_system_note("用法: /image <图片路径> [附带提问]", error=True)
+                return
+            img_path = tokens[0]
+            trailing_text = " ".join(tokens[1:]).strip()
+            try:
+                img = load_image_file(img_path)
+            except Exception as e:
+                self.add_system_note(f"加载图片失败: {e}", error=True)
+                return
+            if not trailing_text:
+                self._attach_images([img])
+                return
+            self._pending_images.append(img)
+            text = trailing_text
         if text == "/effort" or text.startswith("/effort "):
             chat_input.clear()
             arg = text.split(None, 1)[1].strip() if " " in text else ""
@@ -1424,9 +1551,12 @@ class MiniTuiApp(App[None]):
             chat_input.clear()
             if self._awaiting_confirm:
                 self._resolve_confirm(False, "用户插话转向")
-            self.add_user_message(text)
+            images = tuple(self._pending_images)
+            self._clear_pending_images()
+            self.add_user_message(text, images=list(images))
             self._scroll_to_bottom()
-            self.agent.request_interrupt(steer_message=text)
+            steer_payload: str | UserTurn = UserTurn(text=text, images=images) if images else text
+            self.agent.request_interrupt(steer_message=steer_payload)
             self.set_busy(True, "正在中断并转向...")
             return
         if getattr(self.agent.model, "_unconfigured", False):
@@ -1435,10 +1565,12 @@ class MiniTuiApp(App[None]):
             return
 
         chat_input.clear()
-        self.add_user_message(text)
+        images = tuple(self._pending_images)
+        self._clear_pending_images()
+        self.add_user_message(text, images=list(images))
         self._scroll_to_bottom()
         self.set_busy(True, "思考中...")
-        self.agent._input_queue.put(text)
+        self.agent._input_queue.put(UserTurn(text=text, images=images) if images else text)
 
     def _on_provider_modal_result(self, result: dict[str, Any] | None) -> None:
         self.query_one("#chat-input", ChatInput).focus()
@@ -1612,7 +1744,7 @@ class TuiAgent(DefaultAgent):
     ) -> None:
         super().__init__(*args, config_class=config_class, **kwargs)
         self._app: MiniTuiApp | None = None
-        self._input_queue: queue.Queue[str | None] = queue.Queue()
+        self._input_queue: queue.Queue[str | UserTurn | None] = queue.Queue()
         self._confirm_queue: queue.Queue[tuple[bool, str]] = queue.Queue()
         self._empty_submit_retries = 0
         self._streamed_turn = False
@@ -1622,10 +1754,17 @@ class TuiAgent(DefaultAgent):
         self._stop_event = threading.Event()
         self._interrupt_event = threading.Event()
         self._steer_lock = threading.Lock()
-        self._steer_message: str | None = None
+        self._steer_message: str | UserTurn | None = None
+        self._pending_first_turn_images: list[AttachedImage] = []
         self._session_started = False
 
-    def request_interrupt(self, steer_message: str | None = None) -> None:
+    @staticmethod
+    def _unpack_turn(item: str | UserTurn) -> tuple[str, list[AttachedImage]]:
+        if isinstance(item, UserTurn):
+            return item.text, list(item.images)
+        return item, []
+
+    def request_interrupt(self, steer_message: str | UserTurn | None = None) -> None:
         with self._steer_lock:
             if steer_message is not None:
                 self._steer_message = steer_message
@@ -1637,11 +1776,9 @@ class TuiAgent(DefaultAgent):
             self._steer_message = None
             self._interrupt_event.clear()
         if steer:
-            return {
-                "role": "user",
-                "content": f"[User interrupted and redirected]: {steer}",
-                "extra": {"interrupt_type": "UserSteer", "steer_message": steer},
-            }
+            s_text, s_imgs = self._unpack_turn(steer)
+            prompt = f"[User interrupted and redirected]: {s_text}" if s_text else "[User interrupted and redirected with image]"
+            return build_user_message(prompt, s_imgs, extra={"interrupt_type": "UserSteer", "steer_message": s_text})
         if self._app is not None:
             self._call_ui(self._app.add_system_note, "已中断当前操作，等待你的下一条指令。")
             self._call_ui(self._app.set_busy, False)
@@ -1652,21 +1789,16 @@ class TuiAgent(DefaultAgent):
                     self._interrupt_event.clear()
             if late_steer:
                 self._call_ui(self._app.set_busy, True, "思考中...")
-                return {
-                    "role": "user",
-                    "content": f"[User interrupted and redirected]: {late_steer}",
-                    "extra": {"interrupt_type": "UserSteer", "steer_message": late_steer},
-                }
+                s_text, s_imgs = self._unpack_turn(late_steer)
+                prompt = f"[User interrupted and redirected]: {s_text}" if s_text else "[User interrupted and redirected with image]"
+                return build_user_message(prompt, s_imgs, extra={"interrupt_type": "UserSteer", "steer_message": s_text})
             next_input = self._input_queue.get()
             if next_input is None or self._stop_event.is_set():
                 raise Submitted(
                     {"role": "exit", "content": "", "extra": {"exit_status": "UserExit", "submission": ""}}
                 )
-            return {
-                "role": "user",
-                "content": next_input,
-                "extra": {"interrupt_type": "UserNewTask"},
-            }
+            n_text, n_imgs = self._unpack_turn(next_input)
+            return build_user_message(n_text, n_imgs, extra={"interrupt_type": "UserNewTask"})
         return {
             "role": "user",
             "content": "[Interrupted by user]",
@@ -1774,7 +1906,7 @@ class TuiAgent(DefaultAgent):
             self._call_ui(self._app.refresh_top_bar)
 
     def _run_loop(self, initial_task: str = "", **kwargs: Any) -> None:
-        pending_task = initial_task.strip()
+        pending_task: str | UserTurn = initial_task.strip()
         while not self._stop_event.is_set():
             if not pending_task:
                 maybe_task = self._input_queue.get()
@@ -1783,17 +1915,13 @@ class TuiAgent(DefaultAgent):
                 pending_task = maybe_task
             try:
                 self._ensure_model_ready()
+                t_text, t_imgs = self._unpack_turn(pending_task)
                 if not self._session_started:
                     self._session_started = True
-                    super().run(pending_task, **kwargs)
+                    self._pending_first_turn_images = t_imgs
+                    super().run(t_text or ("请查看并分析这张图片。" if t_imgs else ""), **kwargs)
                 else:
-                    self.add_messages(
-                        {
-                            "role": "user",
-                            "content": pending_task,
-                            "extra": {"interrupt_type": "UserNewTask"},
-                        }
-                    )
+                    self.add_messages(build_user_message(t_text, t_imgs, extra={"interrupt_type": "UserNewTask"}))
                     while True:
                         try:
                             self.step()
@@ -1976,6 +2104,17 @@ class TuiAgent(DefaultAgent):
 
     def add_messages(self, *messages: dict) -> list[dict]:
         for msg in messages:
+            if (
+                self._pending_first_turn_images
+                and msg.get("role") == "user"
+                and isinstance(msg.get("content"), str)
+            ):
+                imgs = self._pending_first_turn_images
+                self._pending_first_turn_images = []
+                msg["content"] = build_multimodal_content(msg["content"], imgs)
+                msg.setdefault("extra", {})["images"] = [
+                    {"name": i.name, "mime_type": i.mime_type, "size_bytes": i.size_bytes} for i in imgs
+                ]
             if msg.get("role") == "assistant" and self._app is not None:
                 if self._streamed_turn:
                     self._streamed_turn = False
@@ -2129,6 +2268,20 @@ class TuiAgent(DefaultAgent):
             result = super().add_messages(
                 *self.model.format_observation_messages(message, outputs, self.get_template_vars())
             )
+            if not interrupted_cancel:
+                tool_images: list[AttachedImage] = []
+                for out in outputs:
+                    extra = out.get("extra") if isinstance(out, dict) else None
+                    if isinstance(extra, dict) and isinstance(extra.get("attached_images"), list):
+                        tool_images.extend(extra["attached_images"])
+                if tool_images:
+                    super().add_messages(
+                        build_user_message(
+                            "以上工具已读取图片文件，请结合图片内容继续回答：",
+                            tool_images,
+                            extra={"tool_images": True},
+                        )
+                    )
         if interrupted_cancel:
             raise UserInterruption(self._resolve_interrupt())
         return result
@@ -2138,11 +2291,8 @@ class TuiAgent(DefaultAgent):
             self._call_ui(self._app.set_busy, False)
             next_input = self._input_queue.get()
             if next_input is not None:
+                n_text, n_imgs = self._unpack_turn(next_input)
                 raise UserInterruption(
-                    {
-                        "role": "user",
-                        "content": next_input,
-                        "extra": {"interrupt_type": "UserNewTask"},
-                    }
+                    build_user_message(n_text, n_imgs, extra={"interrupt_type": "UserNewTask"})
                 )
         raise e
