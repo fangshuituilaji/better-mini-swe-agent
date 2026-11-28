@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -88,6 +90,8 @@ def load_image_file(path: Path | str, *, max_bytes: int = MAX_IMAGE_BYTES) -> At
 
 def _clean_path_token(token: str) -> str:
     s = token.strip()
+    if m := re.match(r'^&\s+(["\'].*["\'])$', s):
+        s = m.group(1)
     if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
         s = s[1:-1]
     if s.startswith("file://"):
@@ -98,25 +102,34 @@ def _clean_path_token(token: str) -> str:
     return s
 
 
+def _split_pasted_tokens(raw: str) -> list[str]:
+    if "\n" in raw or "\r" in raw:
+        return [line.strip() for line in raw.splitlines() if line.strip()]
+    if re.fullmatch(r"""(?:(?:&\s+)?(?:"[^"]+"|'[^']+')\s*)+""", raw):
+        return re.findall(r"""(?:"[^"]+"|'[^']+')""", raw)
+    if os.name != "nt" and "\\ " in raw and not (raw.startswith('"') or raw.startswith("'")):
+        try:
+            return shlex.split(raw)
+        except ValueError:
+            return [raw.replace("\\ ", " ")]
+    return [raw]
+
+
+def looks_like_image_filename(text: str) -> bool:
+    """Return True when pasted text is a bare image filename (e.g. macOS Finder Cmd+V)."""
+    s = _clean_path_token(text)
+    if not s or "\n" in s or "\r" in s or len(s) > 260 or "/" in s or "\\" in s:
+        return False
+    return Path(s).suffix.lower() in IMAGE_EXTENSIONS
+
+
 def extract_pasted_image_paths(pasted_text: str, cwd: str = "") -> list[Path]:
     """Return resolved Paths if every pasted line/token is an existing local image file."""
     raw = pasted_text.strip()
     if not raw:
         return []
 
-    candidates: list[str] = []
-    if "\n" in raw or "\r" in raw:
-        candidates = [line.strip() for line in raw.splitlines() if line.strip()]
-    else:
-        cleaned_single = _clean_path_token(raw)
-        if os.name != "nt" and "\\ " in raw and not (raw.startswith('"') or raw.startswith("'")):
-            try:
-                candidates = shlex.split(raw)
-            except ValueError:
-                candidates = [raw.replace("\\ ", " ")]
-        else:
-            candidates = [cleaned_single]
-
+    candidates = _split_pasted_tokens(raw)
     if not candidates:
         return []
 
@@ -136,64 +149,102 @@ def extract_pasted_image_paths(pasted_text: str, cwd: str = "") -> list[Path]:
 
 
 def _read_clipboard_macos(tmp_dir: Path) -> AttachedImage | None:
+    file_txt = tmp_dir / "file_path.txt"
     png_path = tmp_dir / "clip.png"
+    jpg_path = tmp_dir / "clip.jpg"
+    jxa = (
+        'ObjC.import("AppKit");\n'
+        'ObjC.import("Foundation");\n'
+        "var pb = $.NSPasteboard.generalPasteboard;\n"
+        f"var fileTxt = $({json.dumps(str(file_txt))});\n"
+        f"var pngPath = $({json.dumps(str(png_path))});\n"
+        f"var jpgPath = $({json.dumps(str(jpg_path))});\n"
+        'var u = pb.stringForType($("public.file-url"));\n'
+        "if (u && !u.isNil()) {\n"
+        "  var url = $.NSURL.URLWithString(u);\n"
+        "  var p = url && !url.isNil() ? url.path : null;\n"
+        "  if (p && !p.isNil()) {\n"
+        "    p.dataUsingEncoding($.NSUTF8StringEncoding).writeToFileAtomically(fileTxt, true);\n"
+        '    "FILE";\n'
+        "  }\n"
+        "} else {\n"
+        '  var png = pb.dataForType($("public.png"));\n'
+        "  if (png && !png.isNil()) {\n"
+        "    png.writeToFileAtomically(pngPath, true);\n"
+        '    "PNG";\n'
+        "  } else {\n"
+        '    var jpg = pb.dataForType($("public.jpeg"));\n'
+        "    if (jpg && !jpg.isNil()) {\n"
+        "      jpg.writeToFileAtomically(jpgPath, true);\n"
+        '      "JPG";\n'
+        "    } else {\n"
+        '      var tiff = pb.dataForType($("public.tiff"));\n'
+        "      if (tiff && !tiff.isNil()) {\n"
+        "        var rep = $.NSBitmapImageRep.imageRepWithData(tiff);\n"
+        "        var conv = rep && !rep.isNil() ? rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({})) : null;\n"
+        "        if (conv && !conv.isNil()) {\n"
+        "          conv.writeToFileAtomically(pngPath, true);\n"
+        '          "PNG";\n'
+        "        }\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    subprocess.run(["osascript", "-l", "JavaScript", "-e", jxa], capture_output=True, text=True, timeout=5, check=False)
+    if file_txt.is_file():
+        p_str = file_txt.read_text(encoding="utf-8-sig").strip()
+        if p_str:
+            p = Path(p_str)
+            if p.is_file() and is_image_path(p):
+                return load_image_file(p)
+        return None
+    if png_path.is_file() and png_path.stat().st_size > 0:
+        return load_image_file(png_path)
+    if jpg_path.is_file() and jpg_path.stat().st_size > 0:
+        return load_image_file(jpg_path)
+
     if shutil.which("pngpaste"):
         res = subprocess.run(["pngpaste", str(png_path)], capture_output=True, timeout=5, check=False)
         if res.returncode == 0 and png_path.is_file() and png_path.stat().st_size > 0:
             return load_image_file(png_path)
-
-    for cls_name, out_name in (
-        ("«class PNGf»", "clip.png"),
-        ("JPEG picture", "clip.jpg"),
-        ("TIFF picture", "clip.tiff"),
-    ):
-        out_path = tmp_dir / out_name
-        script = (
-            f'try\nset d to the clipboard as {cls_name}\n'
-            f'set f to open for access POSIX file "{out_path}" with write permission\n'
-            f'write d to f\nclose access f\nreturn "OK"\non error\nreturn ""\nend try'
-        )
-        res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5, check=False)
-        if res.returncode == 0 and res.stdout.strip() == "OK" and out_path.is_file() and out_path.stat().st_size > 0:
-            if out_name.endswith(".tiff") and shutil.which("sips"):
-                subprocess.run(
-                    ["sips", "-s", "format", "png", str(out_path), "--out", str(png_path)],
-                    capture_output=True,
-                    timeout=5,
-                    check=False,
-                )
-                if png_path.is_file() and png_path.stat().st_size > 0:
-                    return load_image_file(png_path)
-            return load_image_file(out_path)
-
-    furl_script = 'try\nreturn POSIX path of (the clipboard as «class furl»)\non error\nreturn ""\nend try'
-    res = subprocess.run(["osascript", "-e", furl_script], capture_output=True, text=True, timeout=5, check=False)
-    p_str = res.stdout.strip()
-    if res.returncode == 0 and p_str:
-        p = Path(p_str)
-        if p.is_file() and is_image_path(p):
-            return load_image_file(p)
     return None
 
 
 def _read_clipboard_windows(tmp_dir: Path) -> AttachedImage | None:
     png_path = tmp_dir / "clip.png"
+    file_txt = tmp_dir / "file_path.txt"
+    png_escaped = str(png_path).replace("'", "''")
+    file_escaped = str(file_txt).replace("'", "''")
     ps_script = (
         "Add-Type -AssemblyName System.Windows.Forms\n"
         "Add-Type -AssemblyName System.Drawing\n"
-        "$img = [System.Windows.Forms.Clipboard]::GetImage()\n"
-        "if ($null -ne $img) {\n"
-        f"  $img.Save('{str(png_path).replace(chr(39), chr(39) * 2)}', [System.Drawing.Imaging.ImageFormat]::Png)\n"
-        "  Write-Output 'IMAGE'\n"
-        "  exit 0\n"
-        "}\n"
+        "$exts = @('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp')\n"
         "$files = [System.Windows.Forms.Clipboard]::GetFileDropList()\n"
         "if ($null -ne $files -and $files.Count -gt 0) {\n"
-        "  Write-Output ('FILE:' + $files[0])\n"
+        "  foreach ($f in $files) {\n"
+        "    if ($exts -contains [System.IO.Path]::GetExtension($f).ToLowerInvariant()) {\n"
+        f"      [System.IO.File]::WriteAllText('{file_escaped}', $f, (New-Object System.Text.UTF8Encoding($false)))\n"
+        "      break\n"
+        "    }\n"
+        "  }\n"
+        "  exit 0\n"
+        "}\n"
+        "if ([System.Windows.Forms.Clipboard]::ContainsData('PNG')) {\n"
+        "  $data = [System.Windows.Forms.Clipboard]::GetData('PNG')\n"
+        "  if ($data -is [System.IO.MemoryStream]) {\n"
+        f"    [System.IO.File]::WriteAllBytes('{png_escaped}', $data.ToArray())\n"
+        "    exit 0\n"
+        "  }\n"
+        "}\n"
+        "$img = [System.Windows.Forms.Clipboard]::GetImage()\n"
+        "if ($null -ne $img) {\n"
+        f"  $img.Save('{png_escaped}', [System.Drawing.Imaging.ImageFormat]::Png)\n"
+        "  exit 0\n"
         "}\n"
     )
     encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
-    res = subprocess.run(
+    subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
         capture_output=True,
         text=True,
@@ -201,13 +252,15 @@ def _read_clipboard_windows(tmp_dir: Path) -> AttachedImage | None:
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         check=False,
     )
-    out = res.stdout.strip()
-    if out == "IMAGE" and png_path.is_file() and png_path.stat().st_size > 0:
+    if file_txt.is_file():
+        p_str = file_txt.read_text(encoding="utf-8-sig").strip()
+        if p_str:
+            p = Path(p_str)
+            if p.is_file() and is_image_path(p):
+                return load_image_file(p)
+        return None
+    if png_path.is_file() and png_path.stat().st_size > 0:
         return load_image_file(png_path)
-    if out.startswith("FILE:"):
-        p = Path(out[5:].strip())
-        if p.is_file() and is_image_path(p):
-            return load_image_file(p)
     return None
 
 

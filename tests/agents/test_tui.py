@@ -1348,3 +1348,86 @@ def test_tui_new_session_injects_system_prompt_without_stale_tool_msg(tmp_path):
             await pilot.pause()
 
     asyncio.run(scenario())
+
+
+def test_tui_image_paste_alt_v_empty_paste_and_finder_filename(tmp_path):
+    import base64
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from textual import events
+    from textual.widgets import Static
+
+    from minisweagent.environments.local import LocalEnvironment
+    from minisweagent.utils.images import AttachedImage
+
+    class PasteTestModel:
+        def __init__(self):
+            self.config = SimpleNamespace(model_name="m", provider_id="p", context_window=0, reasoning_effort="high")
+
+        def get_template_vars(self, **kwargs):
+            return {"model_name": "m"}
+
+        def serialize(self):
+            return {"info": {"config": {"model": {"model_name": "m"}}}}
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+    )
+    fake_img = AttachedImage(
+        name="clip.png",
+        mime_type="image/png",
+        data_url="data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii"),
+        size_bytes=len(png_bytes),
+    )
+
+    agent = TuiAgent(
+        model=PasteTestModel(),
+        env=LocalEnvironment(cwd=str(tmp_path)),
+        system_template="sys",
+        instance_template="{{task}}",
+        mode="yolo",
+        confirm_exit=True,
+        cost_limit=0.0,
+        step_limit=0,
+    )
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            image_bar = app.query_one("#image-bar", Static)
+
+            with patch("minisweagent.agents.tui.read_clipboard_image", return_value=fake_img):
+                # 1. Empty Paste (Windows Terminal Ctrl+V with image only)
+                chat_input.post_message(events.Paste(""))
+                await pilot.pause()
+                assert "clip.png" in str(image_bar.render())
+                app._clear_pending_images()
+
+                # 2. Finder bare filename Paste (macOS Cmd+V)
+                chat_input.post_message(events.Paste("shot.png"))
+                await pilot.pause()
+                assert "clip.png" in str(image_bar.render())
+                assert chat_input.text == ""
+                app._clear_pending_images()
+
+                # 3. Alt+V shortcut attaches clipboard image
+                await pilot.press("alt+v")
+                await pilot.pause()
+                assert "clip.png" in str(image_bar.render())
+                app._clear_pending_images()
+
+            # 4. Alt+V with no image on clipboard posts helpful note
+            with patch("minisweagent.agents.tui.read_clipboard_image", return_value=None):
+                await pilot.press("alt+v")
+                await pilot.pause()
+                notes = [str(w.render()) for w in app.query(".system-note")]
+                assert any("剪贴板中未检测到图片" in n for n in notes)
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())

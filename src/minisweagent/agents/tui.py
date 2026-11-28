@@ -40,6 +40,7 @@ from minisweagent.utils.images import (
     build_user_message,
     extract_pasted_image_paths,
     load_image_file,
+    looks_like_image_filename,
     read_clipboard_image,
 )
 
@@ -138,16 +139,33 @@ class ChatInput(TextArea):
             self.images = images
             super().__init__()
 
+    class ImagePasteFailed(Message):
+        """Posted when Alt+V is pressed but no image is found on the clipboard."""
+
+        def __init__(self, reason: str) -> None:
+            self.reason = reason
+            super().__init__()
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(
             soft_wrap=True,
             show_line_numbers=False,
             highlight_cursor_line=False,
-            placeholder="输入消息，Ctrl+V/拖入图片，或 /provider、/models、/h ...",
+            placeholder="输入消息，Alt+V/Ctrl+V/拖入图片，或 /provider、/models、/h ...",
             **kwargs,
         )
 
     async def _on_key(self, event: events.Key) -> None:
+        if event.key == "alt+v":
+            event.stop()
+            event.prevent_default()
+            if (img := read_clipboard_image()) is not None:
+                self.post_message(self.ImagePasted([img]))
+            else:
+                self.post_message(
+                    self.ImagePasteFailed("剪贴板中未检测到图片；可直接拖入图片路径或使用 /image <图片路径>。")
+                )
+            return
         if event.key == "ctrl+v":
             if (img := read_clipboard_image()) is not None:
                 event.stop()
@@ -182,6 +200,12 @@ class ChatInput(TextArea):
         await super()._on_key(event)
 
     async def _on_paste(self, event: events.Paste) -> None:
+        if not event.text.strip():
+            if (img := read_clipboard_image()) is not None:
+                event.stop()
+                event.prevent_default()
+                self.post_message(self.ImagePasted([img]))
+                return
         paths = extract_pasted_image_paths(event.text)
         if paths:
             loaded: list[AttachedImage] = []
@@ -194,6 +218,12 @@ class ChatInput(TextArea):
                 event.stop()
                 event.prevent_default()
                 self.post_message(self.ImagePasted(loaded))
+                return
+        if looks_like_image_filename(event.text):
+            if (img := read_clipboard_image()) is not None:
+                event.stop()
+                event.prevent_default()
+                self.post_message(self.ImagePasted([img]))
                 return
         await super()._on_paste(event)
 
@@ -1068,7 +1098,7 @@ class MiniTuiApp(App[None]):
                 yield ChatInput(id="chat-input")
             with Horizontal(id="bottom-meta"):
                 yield Static(
-                    "Enter 发送 · Shift+Enter 换行 · Ctrl+V 贴图 · Esc 中断 · /provider · /tools · /effort · /exit",
+                    "Enter 发送 · Shift+Enter 换行 · Alt+V/Ctrl+V 贴图 · Esc 中断 · /provider · /tools · /effort · /exit",
                     id="hint-bar",
                     markup=False,
                 )
@@ -1216,6 +1246,9 @@ class MiniTuiApp(App[None]):
 
     def on_chat_input_image_pasted(self, event: ChatInput.ImagePasted) -> None:
         self._attach_images(event.images)
+
+    def on_chat_input_image_paste_failed(self, event: ChatInput.ImagePasteFailed) -> None:
+        self.add_system_note(event.reason)
 
     def add_user_message(self, text: str, images: list[AttachedImage] | None = None) -> None:
         parts: list[str] = []
@@ -1402,7 +1435,7 @@ class MiniTuiApp(App[None]):
         if text == "/h":
             chat_input.clear()
             self.add_system_note(
-                "可用命令：/provider (或 /p) 模型供应商 · /models 查看模型 · /model <名称> 切换模型 · /effort <档位> 思考强度 · /paste 粘贴剪贴板图片 · /image <路径> 附加图片 · /clearimg 清空待发图片 · /tools 工具API · /compact 压缩上下文 · /new 新会话 · /stop 停止(或 Esc) · /y 自动 · /c 确认 · /exit 退出"
+                "可用命令：/provider (或 /p) 模型供应商 · /models 查看模型 · /model <名称> 切换模型 · /effort <档位> 思考强度 · Alt+V/Ctrl+V 或 /paste 粘贴剪贴板图片 · /image <路径> 附加图片 · /clearimg 清空待发图片 · /tools 工具API · /compact 压缩上下文 · /new 新会话 · /stop 停止(或 Esc) · /y 自动 · /c 确认 · /exit 退出"
             )
             return
         if text == "/paste":
@@ -1421,13 +1454,17 @@ class MiniTuiApp(App[None]):
             chat_input.clear()
             rest = text.split(None, 1)[1].strip()
             try:
-                tokens = shlex.split(rest)
+                tokens = shlex.split(rest, posix=(os.name != "nt"))
             except ValueError:
                 tokens = [rest]
             if not tokens:
                 self.add_system_note("用法: /image <图片路径> [附带提问]", error=True)
                 return
             img_path = tokens[0]
+            if (img_path.startswith('"') and img_path.endswith('"')) or (
+                img_path.startswith("'") and img_path.endswith("'")
+            ):
+                img_path = img_path[1:-1]
             trailing_text = " ".join(tokens[1:]).strip()
             try:
                 img = load_image_file(img_path)
