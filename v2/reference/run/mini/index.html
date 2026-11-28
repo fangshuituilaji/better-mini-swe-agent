@@ -2823,8 +2823,6 @@
     <span class="n">version</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">typer</span><span class="o">.</span><span class="n">Option</span><span class="p">(</span><span class="kc">False</span><span class="p">,</span> <span class="s2">"-v"</span><span class="p">,</span> <span class="s2">"--version"</span><span class="p">,</span> <span class="n">callback</span><span class="o">=</span><span class="n">_version_callback</span><span class="p">,</span> <span class="n">is_eager</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Show version and exit."</span><span class="p">),</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
     <span class="c1"># fmt: on</span>
-    <span class="n">configure_if_first_time</span><span class="p">()</span>
-
     <span class="c1"># Build the config from the command line arguments</span>
     <span class="n">provider_val</span> <span class="o">=</span> <span class="n">provider</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">provider</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="ow">and</span> <span class="n">provider</span> <span class="k">else</span> <span class="n">UNSET</span>
     <span class="n">configs</span> <span class="o">=</span> <span class="p">[</span><span class="n">get_config_from_spec</span><span class="p">(</span><span class="n">spec</span><span class="p">)</span> <span class="k">for</span> <span class="n">spec</span> <span class="ow">in</span> <span class="n">config_spec</span><span class="p">]</span>
@@ -2853,12 +2851,14 @@
     <span class="n">is_tui</span> <span class="o">=</span> <span class="n">agent_cfg</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"agent_class"</span><span class="p">)</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"tui"</span><span class="p">,</span> <span class="s2">"minisweagent.agents.tui.TuiAgent"</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">is_tui</span><span class="p">:</span>
         <span class="k">pass</span>
-    <span class="k">elif</span> <span class="n">agent_cfg</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"chat_mode"</span><span class="p">):</span>
-        <span class="kn">import</span><span class="w"> </span><span class="nn">litellm</span>
-
-        <span class="n">litellm</span><span class="o">.</span><span class="n">suppress_debug_info</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="k">else</span><span class="p">:</span>
-        <span class="n">console</span><span class="o">.</span><span class="n">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Building agent config from specs: [bold green]</span><span class="si">{</span><span class="n">config_spec</span><span class="si">}</span><span class="s2">[/bold green]"</span><span class="p">)</span>
+        <span class="n">configure_if_first_time</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">agent_cfg</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"chat_mode"</span><span class="p">):</span>
+            <span class="kn">import</span><span class="w"> </span><span class="nn">litellm</span>
+
+            <span class="n">litellm</span><span class="o">.</span><span class="n">suppress_debug_info</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">console</span><span class="o">.</span><span class="n">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Building agent config from specs: [bold green]</span><span class="si">{</span><span class="n">config_spec</span><span class="si">}</span><span class="s2">[/bold green]"</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="p">(</span><span class="n">run_task</span> <span class="o">:=</span> <span class="n">config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"run"</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"task"</span><span class="p">,</span> <span class="n">UNSET</span><span class="p">))</span> <span class="ow">is</span> <span class="n">UNSET</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">is_tui</span><span class="p">:</span>
@@ -3243,8 +3243,6 @@
     <span class="n">version</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="n">typer</span><span class="o">.</span><span class="n">Option</span><span class="p">(</span><span class="kc">False</span><span class="p">,</span> <span class="s2">"-v"</span><span class="p">,</span> <span class="s2">"--version"</span><span class="p">,</span> <span class="n">callback</span><span class="o">=</span><span class="n">_version_callback</span><span class="p">,</span> <span class="n">is_eager</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Show version and exit."</span><span class="p">),</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
     <span class="c1"># fmt: on</span>
-    <span class="n">configure_if_first_time</span><span class="p">()</span>
-
     <span class="c1"># Build the config from the command line arguments</span>
     <span class="n">provider_val</span> <span class="o">=</span> <span class="n">provider</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">provider</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="ow">and</span> <span class="n">provider</span> <span class="k">else</span> <span class="n">UNSET</span>
     <span class="n">configs</span> <span class="o">=</span> <span class="p">[</span><span class="n">get_config_from_spec</span><span class="p">(</span><span class="n">spec</span><span class="p">)</span> <span class="k">for</span> <span class="n">spec</span> <span class="ow">in</span> <span class="n">config_spec</span><span class="p">]</span>
@@ -3273,12 +3271,14 @@
     <span class="n">is_tui</span> <span class="o">=</span> <span class="n">agent_cfg</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"agent_class"</span><span class="p">)</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"tui"</span><span class="p">,</span> <span class="s2">"minisweagent.agents.tui.TuiAgent"</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">is_tui</span><span class="p">:</span>
         <span class="k">pass</span>
-    <span class="k">elif</span> <span class="n">agent_cfg</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"chat_mode"</span><span class="p">):</span>
-        <span class="kn">import</span><span class="w"> </span><span class="nn">litellm</span>
-
-        <span class="n">litellm</span><span class="o">.</span><span class="n">suppress_debug_info</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="k">else</span><span class="p">:</span>
-        <span class="n">console</span><span class="o">.</span><span class="n">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Building agent config from specs: [bold green]</span><span class="si">{</span><span class="n">config_spec</span><span class="si">}</span><span class="s2">[/bold green]"</span><span class="p">)</span>
+        <span class="n">configure_if_first_time</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">agent_cfg</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"chat_mode"</span><span class="p">):</span>
+            <span class="kn">import</span><span class="w"> </span><span class="nn">litellm</span>
+
+            <span class="n">litellm</span><span class="o">.</span><span class="n">suppress_debug_info</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">console</span><span class="o">.</span><span class="n">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Building agent config from specs: [bold green]</span><span class="si">{</span><span class="n">config_spec</span><span class="si">}</span><span class="s2">[/bold green]"</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="p">(</span><span class="n">run_task</span> <span class="o">:=</span> <span class="n">config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"run"</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"task"</span><span class="p">,</span> <span class="n">UNSET</span><span class="p">))</span> <span class="ow">is</span> <span class="n">UNSET</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">is_tui</span><span class="p">:</span>
