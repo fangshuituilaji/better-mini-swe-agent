@@ -400,6 +400,19 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
                     yield Select([], allow_blank=True, id="prov-model-select")
                     yield Static("默认模型 ID", classes="field-label")
                     yield Input(id="prov-model", placeholder="例如 deepseek-chat")
+                    yield Static("思考强度 (Effort)", classes="field-label")
+                    yield Select(
+                        [
+                            ("high · 深度思考 (默认)", "high"),
+                            ("max · 最大深度", "max"),
+                            ("medium · 中等思考", "medium"),
+                            ("low · 轻度思考", "low"),
+                            ("off · 关闭思考", "off"),
+                        ],
+                        value="high",
+                        allow_blank=False,
+                        id="prov-effort",
+                    )
                     yield Static("", id="prov-error")
             with Horizontal(id="provider-actions"):
                 yield Button("工具 API 配置", id="provider-open-tools")
@@ -444,6 +457,7 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
             finally:
                 self._syncing_model_select = False
             model_input.value = ""
+            self.query_one("#prov-effort", Select).value = "high"
             del_btn.disabled = True
             return
 
@@ -478,6 +492,7 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
         finally:
             self._syncing_model_select = False
         model_input.value = cfg.model
+        self.query_one("#prov-effort", Select).value = getattr(cfg, "reasoning_effort", "high") or "high"
         del_btn.disabled = not saved
 
     def on_select_changed(self, event: Select.Changed) -> None:
@@ -524,6 +539,7 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
                     "api_key": self.query_one("#prov-api-key", Input).value.strip(),
                     "api_key_env": self._selected_api_key_env,
                     "model": model,
+                    "reasoning_effort": str(self.query_one("#prov-effort", Select).value or "high"),
                 }
             )
 
@@ -1010,9 +1026,11 @@ class MiniTuiApp(App[None]):
             cwd = str(cwd_path)
         mode = self.agent.config.mode
         mode_text = f"[#4ade80]{mode}[/]" if mode == "yolo" else f"[#fbbf24]{mode}[/]"
+        effort = getattr(cfg, "reasoning_effort", "") or "high"
+        effort_text = f"[#71717a]🧠 {effort}[/]" if effort == "off" else f"[#c4b5fd]🧠 {effort}[/]"
         return (
             f"[bold #d97757]◆ mini[/]  [#52525b]│[/]  [#a1a1aa]{escape(model_display)}[/]  "
-            f"[#52525b]·[/]  [#71717a]{escape(cwd)}[/]  [#52525b]·[/]  {mode_text}  "
+            f"[#52525b]·[/]  {effort_text}  [#52525b]·[/]  [#71717a]{escape(cwd)}[/]  [#52525b]·[/]  {mode_text}  "
             f"[#52525b]·[/]  [#71717a]${self.agent.cost:.2f}[/]"
         )
 
@@ -1291,8 +1309,22 @@ class MiniTuiApp(App[None]):
         if text == "/h":
             chat_input.clear()
             self.add_system_note(
-                "可用命令：/provider (或 /p) 模型供应商 · /models 查看模型 · /model <名称> 切换模型 · /tools 工具API · /compact 压缩上下文 · /new 新会话 · /stop 停止(或 Esc) · /y 自动 · /c 确认 · /exit 退出 · 执行中发消息可直接插话"
+                "可用命令：/provider (或 /p) 模型供应商 · /models 查看模型 · /model <名称> 切换模型 · /effort <档位> 思考强度 · /tools 工具API · /compact 压缩上下文 · /new 新会话 · /stop 停止(或 Esc) · /y 自动 · /c 确认 · /exit 退出 · 执行中发消息可直接插话"
             )
+            return
+        if text == "/effort" or text.startswith("/effort "):
+            chat_input.clear()
+            arg = text.split(None, 1)[1].strip() if " " in text else ""
+            if not arg:
+                cur = getattr(getattr(self.agent.model, "config", None), "reasoning_effort", "high") or "high"
+                self.add_system_note(f"当前思考强度: {cur}（可选: off / low / medium / high / max，输入 /effort <档位> 切换）")
+                return
+            try:
+                level = self.agent.set_effort(arg)
+                self.refresh_top_bar()
+                self.add_system_note(f"已切换思考强度: {level}")
+            except Exception as e:
+                self.add_system_note(f"切换思考强度失败: {e}", error=True)
             return
         if text == "/models":
             chat_input.clear()
@@ -1436,6 +1468,7 @@ class MiniTuiApp(App[None]):
                     api_key=result["api_key"],
                     api_key_env=result.get("api_key_env", ""),
                     model=result["model"],
+                    reasoning_effort=result.get("reasoning_effort", "high"),
                 )
                 upsert_provider(result["id"], cfg, activate=True)
                 summary = self.agent.switch_provider(result["id"], model=result["model"])
@@ -1515,12 +1548,20 @@ class LazyModel:
             self._unconfigured = True
             model_name = "未配置 · 输入 /provider"
         provider_id = str(model_config.get("provider") or "")
-        if not provider_id and not self._unconfigured:
+        effort = str(model_config.get("reasoning_effort") or "")
+        if (not provider_id or not effort) and not self._unconfigured:
             from minisweagent.config.providers import get_active_provider
 
             if resolved := get_active_provider():
-                provider_id = resolved[0]
-        self.config = SimpleNamespace(model_name=model_name, provider_id=provider_id)
+                if not provider_id:
+                    provider_id = resolved[0]
+                if not effort:
+                    effort = resolved[1].reasoning_effort
+        self.config = SimpleNamespace(
+            model_name=model_name,
+            provider_id=provider_id,
+            reasoning_effort=effort or "high",
+        )
         self._model_config = model_config
         self._loader = loader
         self._model: Any = None
@@ -1641,6 +1682,7 @@ class TuiAgent(DefaultAgent):
         base.pop("model_name", None)
         base.pop("provider_id", None)
         base.pop("provider", None)
+        base.pop("reasoning_effort", None)
         if isinstance(base.get("model_kwargs"), dict):
             mk = dict(base["model_kwargs"])
             mk.pop("api_base", None)
@@ -1682,6 +1724,21 @@ class TuiAgent(DefaultAgent):
         new_cfg["model_name"] = model_name
         self.model = self._instantiate_model(new_cfg)
         return model_name
+
+    def set_effort(self, raw_effort: str) -> str:
+        """Validate, apply, and persist thinking effort for the current session/provider."""
+        from minisweagent.config.providers import get_active_provider, normalize_effort, set_active_provider
+
+        effort = normalize_effort(raw_effort)
+        if cfg := getattr(self.model, "config", None):
+            cfg.reasoning_effort = effort
+        if isinstance(self.model, LazyModel):
+            self.model._model_config["reasoning_effort"] = effort
+            if self.model._model is not None and (resolved_cfg := getattr(self.model._model, "config", None)):
+                resolved_cfg.reasoning_effort = effort
+        if resolved := get_active_provider():
+            set_active_provider(resolved[0], reasoning_effort=effort)
+        return effort
 
     def _call_ui(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         if self._app is None:

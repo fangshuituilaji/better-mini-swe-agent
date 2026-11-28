@@ -61,6 +61,7 @@ def _version_callback(value: bool) -> None:
 def main(
     model_name: str | None = typer.Option(None, "-m", "--model", help="Model to use",),
     provider: str | None = typer.Option(None, "-p", "--provider", help="Model provider ID from ~/.better-mini-swe-agent/settings.json"),
+    effort: str | None = typer.Option(None, "--effort", help="Thinking effort level: off | low | medium | high | max"),
     model_class: str | None = typer.Option(None, "--model-class", help="Model class to use (e.g., 'litellm' or 'minisweagent.models.litellm_model.LitellmModel')", rich_help_panel="Advanced"),
     agent_class: str | None = typer.Option(None, "--agent-class", help="Agent class to use (e.g., 'interactive' or 'minisweagent.agents.interactive.InteractiveAgent')", rich_help_panel="Advanced"),
     environment_class: str | None = typer.Option(None, "--environment-class", help="Environment class to use (e.g., 'local' or 'minisweagent.environments.local.LocalEnvironment')", rich_help_panel="Advanced"),
@@ -75,6 +76,15 @@ def main(
     # fmt: on
     # Build the config from the command line arguments
     provider_val = provider if isinstance(provider, str) and provider else UNSET
+    effort_val: Any = UNSET
+    if isinstance(effort, str) and effort.strip():
+        from minisweagent.config.providers import normalize_effort
+
+        try:
+            effort_val = normalize_effort(effort)
+        except ValueError as e:
+            console.print(f"[bold red]{e}[/bold red]")
+            raise typer.Exit(code=1) from e
     configs = [get_config_from_spec(spec) for spec in config_spec]
     configs.append({
         "run": {
@@ -91,6 +101,7 @@ def main(
             "model_class": model_class or UNSET,
             "model_name": model_name or UNSET,
             "provider": provider_val,
+            "reasoning_effort": effort_val,
         },
         "environment": {
             "environment_class": environment_class or UNSET,

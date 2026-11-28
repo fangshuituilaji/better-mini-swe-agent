@@ -12,8 +12,20 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 ProtocolType = Literal["openai", "anthropic", "gemini", "openrouter", "litellm"]
+EffortLevel = Literal["off", "low", "medium", "high", "max"]
+VALID_EFFORT_LEVELS: tuple[EffortLevel, ...] = ("off", "low", "medium", "high", "max")
 
 _ENV_VAR_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+
+def normalize_effort(raw: str | None) -> EffortLevel:
+    """Normalize and validate thinking effort level (off | low | medium | high | max)."""
+    val = (raw or "").strip().lower()
+    if val in ("none", "disabled", "false"):
+        return "off"
+    if val in VALID_EFFORT_LEVELS:
+        return val  # type: ignore[return-value]
+    raise ValueError(f"Unsupported effort '{raw}'. Choose from: {', '.join(VALID_EFFORT_LEVELS)}")
 
 
 class ProviderConfig(BaseModel):
@@ -30,6 +42,7 @@ class ProviderConfig(BaseModel):
     models: list[str] = Field(default_factory=list)
     context_window: int = 0
     model_context_windows: dict[str, int] = Field(default_factory=dict)
+    reasoning_effort: EffortLevel = "high"
     extra_headers: dict[str, str] = Field(default_factory=dict)
 
 
@@ -348,6 +361,8 @@ def build_model_config_from_provider(
     ctx = provider.model_context_windows.get(selected_model) or provider.context_window
     if ctx > 0 and "context_window" not in cfg:
         cfg["context_window"] = ctx
+    if "reasoning_effort" not in cfg:
+        cfg["reasoning_effort"] = provider.reasoning_effort
     return cfg
 
 
@@ -389,6 +404,7 @@ def set_active_provider(
     provider_id: str,
     *,
     model: str | None = None,
+    reasoning_effort: str | None = None,
     settings_path: Path | None = None,
 ) -> SettingsFile:
     """Activate a provider (materializing from Magpie or preset if needed) and save settings.json."""
@@ -414,6 +430,8 @@ def set_active_provider(
         cfg.model = clean_model
         if clean_model not in cfg.models:
             cfg.models.insert(0, clean_model)
+    if reasoning_effort is not None and reasoning_effort.strip():
+        cfg.reasoning_effort = normalize_effort(reasoning_effort)
     if ctx := cfg.model_context_windows.get(cfg.model):
         cfg.context_window = ctx
 

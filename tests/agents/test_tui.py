@@ -1062,3 +1062,67 @@ def test_tui_models_command_and_provider_modal_magpie_select(tmp_path, monkeypat
                 await pilot.pause()
 
         asyncio.run(scenario())
+
+
+def test_tui_effort_command_hot_switch_and_top_bar(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from textual.widgets import Static
+
+    from minisweagent.environments.local import LocalEnvironment
+
+    class DummyEffortModel:
+        def __init__(self):
+            self.config = SimpleNamespace(model_name="m", provider_id="p", reasoning_effort="high")
+
+        def get_template_vars(self, **kwargs):
+            return {"model_name": "m"}
+
+        def serialize(self):
+            return {"info": {"config": {"model": {"model_name": "m"}}}}
+
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+
+    agent = TuiAgent(
+        model=DummyEffortModel(),
+        env=LocalEnvironment(cwd=str(tmp_path)),
+        system_template="sys",
+        instance_template="{{task}}",
+        mode="yolo",
+        confirm_exit=True,
+        cost_limit=0.0,
+        step_limit=0,
+    )
+    agent.model.config.reasoning_effort = "high"
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            top_bar = app.query_one("#top-bar", Static)
+            assert "🧠 high" in str(top_bar.render())
+
+            chat_input.insert("/effort max")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert agent.model.config.reasoning_effort == "max"
+            assert "🧠 max" in str(top_bar.render())
+
+            chat_input.insert("/effort off")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert agent.model.config.reasoning_effort == "off"
+            assert "🧠 off" in str(top_bar.render())
+
+            chat_input.insert("/effort invalid")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert len(list(app.query(".error-note"))) >= 1
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())

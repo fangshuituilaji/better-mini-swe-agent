@@ -128,3 +128,19 @@ def test_get_model_resolves_from_settings(tmp_path, monkeypatch):
     assert model.config.provider_id == "custom-openai"
     assert model.config.model_kwargs["api_base"] == "http://127.0.0.1:3425/v1"
     assert model.config.cost_tracking == "ignore_errors"
+
+
+def test_provider_reasoning_effort_defaults_and_override(tmp_path, monkeypatch):
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+
+    assert ProviderConfig(name="Default").reasoning_effort == "high"
+    set_active_provider("deepseek", reasoning_effort="max")
+    _, pcfg = get_active_provider()
+    assert pcfg.reasoning_effort == "max"
+
+    built_default = build_model_config_from_provider("deepseek", pcfg)
+    assert built_default["reasoning_effort"] == "max"
+
+    built_override = build_model_config_from_provider("deepseek", pcfg, base_config={"reasoning_effort": "off"})
+    assert built_override["reasoning_effort"] == "off"

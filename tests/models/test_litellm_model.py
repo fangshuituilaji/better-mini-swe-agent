@@ -249,3 +249,68 @@ def test_litellm_model_cancel_event_interrupts_blocking_ttfb():
                 assert e.messages[0]["extra"]["interrupt_type"] == "UserCancel"
     finally:
         timer.cancel()
+
+
+def test_reasoning_effort_defaults_to_high_and_handles_protocols_and_fallback():
+    import litellm
+
+    tc = SimpleNamespace(id="c1", function=SimpleNamespace(name="bash", arguments='{"command": "echo ok"}'))
+    ok_resp = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(tool_calls=[tc], model_dump=lambda: {"role": "assistant", "content": "ok"}),
+                finish_reason="tool_calls",
+            )
+        ],
+        usage=None,
+        model_dump=lambda mode="json": {},
+    )
+
+    # 1. Default high on OpenAI/Magpie
+    with patch("minisweagent.models.litellm_model.litellm.completion", return_value=ok_resp) as m_comp:
+        LitellmModel(model_name="openai/deepseek/deepseek-flash", cost_tracking="ignore_errors").query(
+            [{"role": "user", "content": "hi"}]
+        )
+    assert m_comp.call_args.kwargs["reasoning_effort"] == "high"
+
+    # 2. Gemini maps max -> high
+    with patch("minisweagent.models.litellm_model.litellm.completion", return_value=ok_resp) as m_comp:
+        LitellmModel(model_name="gemini/gemini-2.5-pro", reasoning_effort="max", cost_tracking="ignore_errors").query(
+            [{"role": "user", "content": "hi"}]
+        )
+    assert m_comp.call_args.kwargs["reasoning_effort"] == "high"
+
+    # 3. Anthropic non-Claude uses extra_body.thinking so drop_params does not strip it
+    with patch("minisweagent.models.litellm_model.litellm.completion", return_value=ok_resp) as m_comp:
+        LitellmModel(model_name="anthropic/deepseek-v4.1-flash", reasoning_effort="high", cost_tracking="ignore_errors").query(
+            [{"role": "user", "content": "hi"}]
+        )
+    assert "reasoning_effort" not in m_comp.call_args.kwargs
+    assert m_comp.call_args.kwargs["extra_body"]["thinking"] == {"type": "enabled", "budget_tokens": 4096}
+
+    # 4. off disables reasoning_effort
+    with patch("minisweagent.models.litellm_model.litellm.completion", return_value=ok_resp) as m_comp:
+        LitellmModel(model_name="openai/gpt-4o", reasoning_effort="off", cost_tracking="ignore_errors").query(
+            [{"role": "user", "content": "hi"}]
+        )
+    assert "reasoning_effort" not in m_comp.call_args.kwargs
+
+    # 5. Automatic fallback strips reasoning_effort on BadRequestError
+    calls = []
+
+    def fail_then_ok(**kwargs):
+        calls.append(dict(kwargs))
+        if "reasoning_effort" in kwargs:
+            raise litellm.exceptions.BadRequestError(
+                message="Unrecognized request argument: reasoning_effort",
+                model="gpt-3.5-turbo",
+                llm_provider="openai",
+            )
+        return ok_resp
+
+    with patch("minisweagent.models.litellm_model.litellm.completion", side_effect=fail_then_ok):
+        LitellmModel(model_name="openai/gpt-3.5-turbo", cost_tracking="ignore_errors").query(
+            [{"role": "user", "content": "hi"}]
+        )
+    assert "reasoning_effort" in calls[0]
+    assert "reasoning_effort" not in calls[1]

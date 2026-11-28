@@ -61,6 +61,7 @@ def list_providers() -> None:
     table.add_column("Name")
     table.add_column("Protocol")
     table.add_column("Model")
+    table.add_column("Effort")
     table.add_column("Base URL")
     table.add_column("Key")
 
@@ -78,6 +79,7 @@ def list_providers() -> None:
             f"{cfg.name}{source_tag}",
             cfg.protocol,
             cfg.model or "-",
+            cfg.reasoning_effort,
             cfg.base_url or "[dim]默认[/dim]",
             _key_status(pid, cfg),
         )
@@ -88,16 +90,20 @@ def list_providers() -> None:
 def use_provider(
     provider_id: str = typer.Argument(..., help="Provider ID to activate"),
     model: str | None = typer.Option(None, "-m", "--model", help="Optional default model override"),
+    effort: str | None = typer.Option(None, "--effort", help="Thinking effort: off | low | medium | high | max"),
 ) -> None:
     """Activate a preset, Magpie, or saved provider as the default."""
     try:
-        settings = set_active_provider(provider_id, model=model)
+        settings = set_active_provider(provider_id, model=model, reasoning_effort=effort)
     except ValueError as e:
         console.print(f"[bold red]{e}[/bold red]")
         raise typer.Exit(code=1) from e
     resolved = get_active_provider(provider_id=provider_id)
     cfg = resolved[1] if resolved else settings.providers[provider_id]
-    console.print(f"已切换默认供应商: [bold green]{provider_id}[/bold green] ({cfg.name}) · 模型: [cyan]{cfg.model}[/cyan]")
+    console.print(
+        f"已切换默认供应商: [bold green]{provider_id}[/bold green] ({cfg.name})"
+        f" · 模型: [cyan]{cfg.model}[/cyan] · 思考: [magenta]{cfg.reasoning_effort}[/magenta]"
+    )
 
 
 @app.command("add")
@@ -109,6 +115,7 @@ def add_provider(
     api_key: str | None = typer.Option(None, "--api-key", help="API key or ${ENV_VAR}"),
     api_key_env: str | None = typer.Option(None, "--api-key-env", help="Fallback environment variable name"),
     model: str | None = typer.Option(None, "-m", "--model", help="Default model ID"),
+    effort: str = typer.Option("high", "--effort", help="Thinking effort: off | low | medium | high | max"),
     use: bool = typer.Option(True, "--use/--no-use", help="Activate this provider immediately"),
 ) -> None:
     """Add or update a provider (interactive when options are omitted)."""
@@ -140,6 +147,14 @@ def add_provider(
     if resolved_model and resolved_model not in models:
         models.insert(0, resolved_model)
 
+    from minisweagent.config.providers import normalize_effort
+
+    try:
+        resolved_effort = normalize_effort(effort)
+    except ValueError as e:
+        console.print(f"[bold red]{e}[/bold red]")
+        raise typer.Exit(code=1) from e
+
     cfg = ProviderConfig(
         name=resolved_name,
         protocol=resolved_proto,
@@ -148,6 +163,7 @@ def add_provider(
         api_key_env=resolved_env,
         model=resolved_model,
         models=models,
+        reasoning_effort=resolved_effort,
         extra_headers=dict(base.extra_headers),
     )
     upsert_provider(pid, cfg, activate=use)

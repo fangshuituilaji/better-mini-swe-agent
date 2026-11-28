@@ -78,8 +78,9 @@ mini-extra provider path                # 打印 settings.json 路径
 ### 2. 启动智能体
 
 ```bash
-mini                                    # 默认进入新版 Chat TUI
+mini                                    # 默认进入新版 Chat TUI（默认开启思考，effort=high）
 mini --provider magpie                  # 指定供应商启动
+mini --effort max                       # 指定思考强度：off / low / medium / high / max
 mini -c mini.yaml                       # 如需旧版经典 CLI，可显式指定 mini.yaml
 ```
 
@@ -90,6 +91,7 @@ mini -c mini.yaml                       # 如需旧版经典 CLI，可显式指�
 | `/provider` 或 `/p` | 打开供应商管理弹窗（选择预设、接入 Magpie、快速选择模型、自定义/删除） |
 | `/models` | 查看当前供应商（含 Magpie）可用模型列表与上下文窗口 |
 | `/model <名称>` | 快速热切换当前供应商的模型 |
+| `/effort [档位]` | 查看或切换思考强度（`off` / `low` / `medium` / `high` / `max`，默认 `high`） |
 | `/tools` | 打开工具 API 配置弹窗（配置 DeepSeek Search / Fetch / OCR 密钥与地址） |
 | `/compact` / `/new` | 手动压缩上下文历史 / 开启新会话 |
 | `/stop` 或 `Esc` | 忙碌时立即中断当前模型或命令执行；执行中直接发消息可插话转向 |

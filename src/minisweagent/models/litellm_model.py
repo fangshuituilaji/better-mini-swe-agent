@@ -54,6 +54,16 @@ class LitellmModelConfig(BaseModel):
     """Request timeout in seconds for completion/streaming calls."""
     context_window: int = 0
     """Optional context window override (tokens) for compaction and TUI usage display."""
+    reasoning_effort: str = "high"
+    """Thinking/reasoning effort level: off | low | medium | high | max (defaults to high)."""
+
+
+_ANTHROPIC_THINKING_BUDGETS: dict[str, int] = {
+    "low": 1024,
+    "medium": 2048,
+    "high": 4096,
+    "max": 16384,
+}
 
 
 class LitellmModel:
@@ -102,24 +112,69 @@ class LitellmModel:
                 }
             )
 
-    def _completion_with_stream_fallback(self, messages: list[dict[str, str]], call_kwargs: dict[str, Any]):
-        try:
-            return litellm.completion(
-                model=self.config.model_name,
-                messages=messages,
-                tools=self._tool_schemas,
-                **call_kwargs,
+    def _apply_reasoning_effort(self, call_kwargs: dict[str, Any]) -> None:
+        effort = (self.config.reasoning_effort or "").strip().lower()
+        if effort in ("none", "disabled", "false"):
+            effort = "off"
+        if effort in ("", "off"):
+            return
+        if "reasoning_effort" in call_kwargs or "thinking" in call_kwargs:
+            return
+        model_lower = self.config.model_name.lower()
+        if model_lower.startswith("gemini/"):
+            call_kwargs["reasoning_effort"] = "high" if effort == "max" else effort
+        elif model_lower.startswith("anthropic/") and "claude" not in model_lower:
+            extra_body = dict(call_kwargs.get("extra_body") or {})
+            extra_body.setdefault(
+                "thinking",
+                {"type": "enabled", "budget_tokens": _ANTHROPIC_THINKING_BUDGETS.get(effort, 4096)},
             )
-        except (litellm.exceptions.BadRequestError, litellm.exceptions.UnsupportedParamsError) as e:
-            if "stream_options" not in str(e):
+            call_kwargs["extra_body"] = extra_body
+        else:
+            call_kwargs["reasoning_effort"] = effort
+
+    @staticmethod
+    def _strip_reasoning_params(call_kwargs: dict[str, Any]) -> bool:
+        removed = False
+        for key in ("reasoning_effort", "thinking"):
+            if key in call_kwargs:
+                call_kwargs.pop(key, None)
+                removed = True
+        if isinstance(call_kwargs.get("extra_body"), dict) and "thinking" in call_kwargs["extra_body"]:
+            extra_body = dict(call_kwargs["extra_body"])
+            extra_body.pop("thinking", None)
+            if extra_body:
+                call_kwargs["extra_body"] = extra_body
+            else:
+                call_kwargs.pop("extra_body", None)
+            removed = True
+        return removed
+
+    def _completion_with_fallback(self, messages: list[dict[str, str]], call_kwargs: dict[str, Any]):
+        kwargs = dict(call_kwargs)
+        for _ in range(3):
+            try:
+                return litellm.completion(
+                    model=self.config.model_name,
+                    messages=messages,
+                    tools=self._tool_schemas,
+                    **kwargs,
+                )
+            except (litellm.exceptions.BadRequestError, litellm.exceptions.UnsupportedParamsError) as e:
+                err_lower = str(e).lower()
+                if "stream_options" in err_lower and "stream_options" in kwargs:
+                    kwargs.pop("stream_options", None)
+                    continue
+                if any(tok in err_lower for tok in ("reasoning_effort", "reasoning", "thinking")):
+                    if self._strip_reasoning_params(kwargs):
+                        continue
                 raise
-            call_kwargs.pop("stream_options", None)
-            return litellm.completion(
-                model=self.config.model_name,
-                messages=messages,
-                tools=self._tool_schemas,
-                **call_kwargs,
-            )
+        return litellm.completion(
+            model=self.config.model_name,
+            messages=messages,
+            tools=self._tool_schemas,
+            **kwargs,
+        )
 
     def _query(
         self,
@@ -134,26 +189,17 @@ class LitellmModel:
         try:
             call_kwargs = self.config.model_kwargs | kwargs
             call_kwargs.setdefault("timeout", self.config.timeout)
+            self._apply_reasoning_effort(call_kwargs)
             if on_stream_event is None or not use_stream:
                 call_kwargs.pop("stream", None)
                 call_kwargs.pop("stream_options", None)
                 if cancel_event is None:
-                    return litellm.completion(
-                        model=self.config.model_name,
-                        messages=messages,
-                        tools=self._tool_schemas,
-                        **call_kwargs,
-                    )
+                    return self._completion_with_fallback(messages, call_kwargs)
                 result_q: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
 
                 def _nonstream_worker() -> None:
                     try:
-                        resp = litellm.completion(
-                            model=self.config.model_name,
-                            messages=messages,
-                            tools=self._tool_schemas,
-                            **call_kwargs,
-                        )
+                        resp = self._completion_with_fallback(messages, call_kwargs)
                         result_q.put(("ok", resp))
                     except BaseException as exc:
                         result_q.put(("err", exc))
@@ -173,7 +219,7 @@ class LitellmModel:
             call_kwargs.setdefault("stream_options", {"include_usage": True})
             chunks: list[Any] = []
             if cancel_event is None:
-                stream = self._completion_with_stream_fallback(messages, call_kwargs)
+                stream = self._completion_with_fallback(messages, call_kwargs)
                 for chunk in stream:
                     chunks.append(chunk)
                     self._emit_stream_chunk(chunk, on_stream_event)
@@ -183,7 +229,7 @@ class LitellmModel:
 
                 def _stream_worker() -> None:
                     try:
-                        s = self._completion_with_stream_fallback(messages, call_kwargs)
+                        s = self._completion_with_fallback(messages, call_kwargs)
                         stream_holder[0] = s
                         for c in s:
                             if cancel_event.is_set():
