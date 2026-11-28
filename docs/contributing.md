@@ -11,7 +11,7 @@ We welcome issues, bug reports, and pull requests for **Better Mini SWE Agent** 
 
 ## Design & Coding Guidelines
 
-- Follow the repository conventions in [`AGENTS.md`](../AGENTS.md): keep functions concise, typed (`list` over `List`), use `pathlib.Path` with explicit `encoding="utf-8"`, and avoid unnecessary dependencies.
+- Follow the repository conventions in [`AGENTS.md`](https://github.com/fangshuituilaji/better-mini-swe-agent/blob/main/AGENTS.md): keep functions concise, typed (`list` over `List`), use `pathlib.Path` with explicit `encoding="utf-8"`, and avoid unnecessary dependencies.
 - Write tests with `pytest` (avoid mocking unless strictly necessary).
 
 ## Development Setup

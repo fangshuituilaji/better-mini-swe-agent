@@ -39,7 +39,7 @@ info "Installing ${PKG_NAME} from ${REPO_URL} (${REF})..."
 
 export PATH="$HOME/.local/bin:$PATH"
 if command -v mini >/dev/null 2>&1; then
-  info "Installed: $(mini --version)"
+  info "Installed: $(MSWEA_SILENT_STARTUP=1 mini --version)"
 else
   info "Installed ${PKG_NAME}. Ensure \$HOME/.local/bin is in your PATH."
 fi

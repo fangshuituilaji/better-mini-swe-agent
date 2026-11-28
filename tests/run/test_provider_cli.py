@@ -99,3 +99,25 @@ def test_tools_cli_show_set_clear(tmp_path, monkeypatch):
     assert res_clear.exit_code == 0
     assert get_deepseek_tools_config().api_key == ""
     assert get_deepseek_tools_config().base_url == ""
+
+
+def test_prompt_user_is_lazy_and_mini_version_runs_without_tty(monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    from minisweagent.agents.utils.prompt_user import _LazyPromptSession
+
+    lazy = _LazyPromptSession()
+    assert lazy._session is None
+
+    env = dict(os.environ, MSWEA_SILENT_STARTUP="1")
+    res = subprocess.run(
+        [sys.executable, "-m", "minisweagent", "--version"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert res.returncode == 0
+    assert f"better-mini-swe-agent {__version__}" in res.stdout

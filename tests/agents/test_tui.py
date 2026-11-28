@@ -642,3 +642,54 @@ def test_tui_tools_modal_and_hint_bar(tmp_path, monkeypatch):
 
     asyncio.run(scenario())
 
+
+def test_tui_first_run_auto_opens_provider_modal(tmp_path, monkeypatch):
+    """Verify unconfigured LazyModel opens ProviderModal automatically on mount and recovers after save."""
+    from types import SimpleNamespace
+
+    from textual.widgets import Input
+
+    from minisweagent.agents.tui import ProviderModal
+
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+    monkeypatch.delenv("MSWEA_MODEL_NAME", raising=False)
+
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+
+    lazy = LazyModel({})
+    assert lazy._unconfigured is True
+
+    def fake_factory(model_cfg: dict):
+        m = _make_tc_model([])
+        m.config = SimpleNamespace(model_name=model_cfg["model_name"], provider_id=model_cfg.get("provider_id", ""))
+        return m
+
+    agent = TuiAgent(model=lazy, env=LocalEnvironment(), model_factory=fake_factory, **config)
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await _wait_until(lambda: isinstance(app.screen, ProviderModal), pilot)
+            modal = app.screen
+            modal._load_selection("__custom__")
+            await pilot.pause()
+            modal.query_one("#prov-id", Input).value = "first-run"
+            modal.query_one("#prov-name", Input).value = "First Run"
+            modal.query_one("#prov-base-url", Input).value = "http://127.0.0.1:3425/v1"
+            modal.query_one("#prov-api-key", Input).value = "sk-first"
+            modal.query_one("#prov-model", Input).value = "deepseek-chat"
+            await pilot.click("#provider-apply")
+            await _wait_until(lambda: not isinstance(app.screen, ProviderModal), pilot)
+
+            assert getattr(agent.model, "_unconfigured", False) is False
+            assert agent.model.config.model_name == "openai/deepseek-chat"
+
+            app.query_one("#chat-input", ChatInput).insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
+

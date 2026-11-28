@@ -43,7 +43,13 @@ if ($env:PATH -notlike "*$LocalBin*") {
 
 $MiniCmd = Get-Command mini -ErrorAction SilentlyContinue
 if ($MiniCmd) {
-    $Ver = & $MiniCmd.Source --version
+    $prevSilent = $env:MSWEA_SILENT_STARTUP
+    $env:MSWEA_SILENT_STARTUP = "1"
+    try {
+        $Ver = & $MiniCmd.Source --version
+    } finally {
+        $env:MSWEA_SILENT_STARTUP = $prevSilent
+    }
     Write-Host "[better-mini-swe-agent] Installed: $Ver"
 } else {
     Write-Host "[better-mini-swe-agent] Installed $PkgName. Restart your terminal if 'mini' is not yet in PATH."

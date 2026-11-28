@@ -103,7 +103,10 @@ def get_model_name(input_model_name: str | None = None, config: dict | None = No
             return name
     if from_env := os.getenv("MSWEA_MODEL_NAME"):
         return from_env
-    raise ValueError("No default model set. Run `mini-extra provider` or `mini-extra config setup` to set one.")
+    raise ValueError(
+        "No default model set. Please run `mini-extra config setup` to set one. "
+        "(Or use `mini-extra provider` / `/provider` in TUI.)"
+    )
 
 
 _MODEL_CLASS_MAPPING = {

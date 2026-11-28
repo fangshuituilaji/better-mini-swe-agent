@@ -918,6 +918,9 @@ class MiniTuiApp(App[None]):
             daemon=True,
         )
         self._worker_thread.start()
+        if getattr(self.agent.model, "_unconfigured", False):
+            self.add_system_note("欢迎使用 better-mini-swe-agent！首次使用请先选择或自定义一个模型供应商，保存后即可开始对话。")
+            self.push_screen(ProviderModal(), self._on_provider_modal_result)
 
     def on_unmount(self) -> None:
         self.agent._input_queue.put(None)
@@ -1164,6 +1167,10 @@ class MiniTuiApp(App[None]):
         if self._busy:
             self.add_system_note("Agent 正在处理中，请稍候...")
             return
+        if getattr(self.agent.model, "_unconfigured", False):
+            self.add_system_note("尚未配置模型供应商，请先在弹窗中选择或添加供应商。")
+            self.push_screen(ProviderModal(), self._on_provider_modal_result)
+            return
 
         chat_input.clear()
         self.add_user_message(text)
@@ -1254,12 +1261,14 @@ class LazyModel:
     ) -> None:
         from minisweagent.models import get_model_name
 
+        self._unconfigured = False
         try:
             model_name = get_model_name(config=model_config)
         except ValueError:
+            self._unconfigured = True
             model_name = "未配置 · 输入 /provider"
         provider_id = str(model_config.get("provider") or "")
-        if not provider_id:
+        if not provider_id and not self._unconfigured:
             from minisweagent.config.providers import get_active_provider
 
             if resolved := get_active_provider():
@@ -1268,9 +1277,14 @@ class LazyModel:
         self._model_config = model_config
         self._loader = loader
         self._model: Any = None
-        self._error: BaseException | None = None
+        self._error: BaseException | None = (
+            ValueError("尚未配置模型供应商，请先使用 /provider 配置。") if self._unconfigured else None
+        )
         self._ready = threading.Event()
-        threading.Thread(target=self._load, daemon=True).start()
+        if self._unconfigured:
+            self._ready.set()
+        else:
+            threading.Thread(target=self._load, daemon=True).start()
 
     def _load(self) -> None:
         try:

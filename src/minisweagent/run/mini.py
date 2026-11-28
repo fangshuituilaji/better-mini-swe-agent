@@ -73,8 +73,6 @@ def main(
     version: bool = typer.Option(False, "-v", "--version", callback=_version_callback, is_eager=True, help="Show version and exit."),
 ) -> Any:
     # fmt: on
-    configure_if_first_time()
-
     # Build the config from the command line arguments
     provider_val = provider if isinstance(provider, str) and provider else UNSET
     configs = [get_config_from_spec(spec) for spec in config_spec]
@@ -103,12 +101,14 @@ def main(
     is_tui = agent_cfg.get("agent_class") in ("tui", "minisweagent.agents.tui.TuiAgent")
     if is_tui:
         pass
-    elif agent_cfg.get("chat_mode"):
-        import litellm
-
-        litellm.suppress_debug_info = True
     else:
-        console.print(f"Building agent config from specs: [bold green]{config_spec}[/bold green]")
+        configure_if_first_time()
+        if agent_cfg.get("chat_mode"):
+            import litellm
+
+            litellm.suppress_debug_info = True
+        else:
+            console.print(f"Building agent config from specs: [bold green]{config_spec}[/bold green]")
 
     if (run_task := config.get("run", {}).get("task", UNSET)) is UNSET:
         if is_tui:
