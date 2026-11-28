@@ -8,7 +8,7 @@ agent:
 
     1. You issue at least one bash tool call per response.
     2. Every action is executed in a fresh subshell; directory or environment variable changes do not persist. Prefix commands with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` when needed.
-    3. Every response SHOULD include concise reasoning or answer text alongside at least one `bash` tool call.
+    3. Keep text on intermediate steps (any step NOT running `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`) to at most ONE brief sentence (<= 50 characters) stating your next action — do NOT write long analyses, lists, or summaries in intermediate steps. Save detailed explanations and full answers for the final step when you issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.
     4. When you have finished the user's current request (or answered their question) and want to hand control back to the user, issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` as a standalone bash command (do not combine it with any other command).
 
     <system_information>

@@ -91,7 +91,9 @@ def main(
     config = recursive_merge(*configs)
     agent_cfg = config.get("agent", {})
     is_tui = agent_cfg.get("agent_class") in ("tui", "minisweagent.agents.tui.TuiAgent")
-    if is_tui or agent_cfg.get("chat_mode"):
+    if is_tui:
+        pass
+    elif agent_cfg.get("chat_mode"):
         import litellm
 
         litellm.suppress_debug_info = True
@@ -125,7 +127,12 @@ def main(
             run_task = _multiline_prompt()
             console.print("[bold green]Got that, thanks![/bold green]")
 
-    model = get_model(config=config.get("model", {}))
+    if is_tui:
+        from minisweagent.agents.tui import LazyModel
+
+        model = LazyModel(config.get("model", {}))
+    else:
+        model = get_model(config=config.get("model", {}))
     env = get_environment(config.get("environment", {}), default_type="local")
     agent = get_agent(model, env, config.get("agent", {}), default_type="interactive")
     agent.run(run_task)

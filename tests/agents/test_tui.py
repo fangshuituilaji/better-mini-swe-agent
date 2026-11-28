@@ -5,8 +5,10 @@ from pathlib import Path
 
 import yaml
 
+from textual.widgets import Markdown
+
 from minisweagent.agents import get_agent
-from minisweagent.agents.tui import ChatInput, MiniTuiApp, ToolCallCard, TuiAgent
+from minisweagent.agents.tui import ChatInput, LazyModel, MiniTuiApp, ToolCallCard, TuiAgent
 from minisweagent.environments.local import LocalEnvironment
 from minisweagent.exceptions import FormatError
 from minisweagent.models.test_models import DeterministicToolcallModel, make_toolcall_output
@@ -171,6 +173,10 @@ def test_tui_multiturn_and_ctrl_j_newline():
     assert agent.n_calls == 2
     assert any(m.get("content") == "第一行\n第二行" for m in agent.messages)
     assert any(m.get("content") == "继续下一轮" for m in agent.messages)
+    tool_msgs = [m for m in agent.messages if m.get("role") == "tool"]
+    assert len(tool_msgs) >= 2
+    assert all(m.get("extra", {}).get("returncode") == 0 for m in tool_msgs)
+    assert all("action was not executed" not in str(m.get("content", "")) for m in tool_msgs)
 
 
 def test_chat_yaml_resolves_tui_agent():
@@ -178,3 +184,70 @@ def test_chat_yaml_resolves_tui_agent():
     config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))
     agent = get_agent(_make_tc_model([]), LocalEnvironment(), config["agent"])
     assert isinstance(agent, TuiAgent)
+
+
+def test_tui_empty_submission_auto_retries():
+    """Verify empty assistant text + empty submission triggers automatic retry and renders final reply."""
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+
+    agent = TuiAgent(
+        model=_make_tc_model(
+            [
+                ("", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'"}]),
+                ("这是补上的完整最终回答", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'"}]),
+            ]
+        ),
+        env=LocalEnvironment(),
+        **config,
+    )
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            chat_input.insert("你好")
+            await pilot.press("enter")
+
+            await _wait_until(lambda: not app._busy and agent.n_calls == 2, pilot)
+            assert len(list(app.query(Markdown))) >= 1
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
+    assert agent.n_calls == 2
+    assert any(m.get("extra", {}).get("interrupt_type") == "EmptySubmissionRetry" for m in agent.messages)
+
+
+def test_tui_lazy_model_resolves_in_background():
+    """Verify LazyModel exposes model_name immediately and resolves to the real model in background."""
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+
+    lazy = LazyModel(
+        {"model_name": "test/lazy"},
+        loader=lambda cfg: _make_tc_model([("懒加载成功", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'"}])]),
+    )
+    assert lazy.config.model_name == "test/lazy"
+
+    agent = TuiAgent(model=lazy, env=LocalEnvironment(), **config)
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            chat_input.insert("hi")
+            await pilot.press("enter")
+
+            await _wait_until(lambda: not app._busy and agent.n_calls == 1, pilot)
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
+    assert isinstance(agent.model, DeterministicToolcallModel)
+    assert agent.n_calls == 1

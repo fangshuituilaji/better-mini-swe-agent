@@ -7,7 +7,9 @@ import queue
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, NoReturn
 
 from rich.markup import escape
@@ -543,6 +545,52 @@ class MiniTuiApp(App[None]):
         self.action_quit_app()
 
 
+class LazyModel:
+    """Defer heavy litellm import to a background thread so the TUI opens immediately."""
+
+    def __init__(
+        self,
+        model_config: dict[str, Any],
+        *,
+        loader: Callable[[dict[str, Any]], Any] | None = None,
+    ) -> None:
+        from minisweagent.models import get_model_name
+
+        model_name = get_model_name(config=model_config)
+        self.config = SimpleNamespace(model_name=model_name)
+        self._model_config = model_config
+        self._loader = loader
+        self._model: Any = None
+        self._error: BaseException | None = None
+        self._ready = threading.Event()
+        threading.Thread(target=self._load, daemon=True).start()
+
+    def _load(self) -> None:
+        try:
+            if self._loader is not None:
+                self._model = self._loader(self._model_config)
+            else:
+                import litellm
+
+                litellm.suppress_debug_info = True
+                from minisweagent.models import get_model
+
+                self._model = get_model(config=self._model_config)
+        except BaseException as e:
+            self._error = e
+        finally:
+            self._ready.set()
+
+    def resolve(self) -> Any:
+        self._ready.wait()
+        if self._error is not None:
+            raise self._error
+        return self._model
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.resolve(), name)
+
+
 class TuiAgent(DefaultAgent):
     """DefaultAgent subclass driving a Textual TUI instead of plain stdout."""
 
@@ -551,6 +599,7 @@ class TuiAgent(DefaultAgent):
         self._app: MiniTuiApp | None = None
         self._input_queue: queue.Queue[str | None] = queue.Queue()
         self._confirm_queue: queue.Queue[tuple[bool, str]] = queue.Queue()
+        self._empty_submit_retries = 0
 
     def _call_ui(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         if self._app is None:
@@ -575,6 +624,11 @@ class TuiAgent(DefaultAgent):
                 if maybe_task is None:
                     return
                 first_task = maybe_task
+            if isinstance(self.model, LazyModel):
+                if not self.model._ready.is_set():
+                    self._call_ui(self._app.set_busy, True, "加载模型中...")
+                self.model = self.model.resolve()
+                self._call_ui(self._app.refresh_top_bar)
             super().run(first_task, **kwargs)
         except Exception as e:
             if self._app is not None:
@@ -645,12 +699,46 @@ class TuiAgent(DefaultAgent):
                     exception_info=out.get("exception_info", ""),
                 )
         except Submitted as e:
+            submission = e.messages[0].get("content", "")
+            outputs.append(
+                {
+                    "output": submission or "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+                    "returncode": 0,
+                    "exception_info": "",
+                }
+            )
+            assistant_text = _extract_assistant_text(message)
+            if not assistant_text and not submission.strip() and self._empty_submit_retries < 2:
+                self._empty_submit_retries += 1
+                if last_card is not None:
+                    self._call_ui(
+                        self._app.update_tool_card,
+                        last_card,
+                        returncode=0,
+                        output="(正文为空，自动提示补充最终回答)",
+                        submitted=True,
+                    )
+                raise UserInterruption(
+                    {
+                        "role": "user",
+                        "content": (
+                            "You ran `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` with an empty response text, "
+                            "so the user saw no answer. Write your complete final answer in the assistant "
+                            "response text (not only in reasoning) AND run "
+                            "`echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` again."
+                        ),
+                        "extra": {"interrupt_type": "EmptySubmissionRetry"},
+                    }
+                )
+            self._empty_submit_retries = 0
+            if not assistant_text and submission.strip():
+                self._call_ui(self._app.add_assistant_message, submission.strip())
             if last_card is not None:
                 self._call_ui(
                     self._app.update_tool_card,
                     last_card,
                     returncode=0,
-                    output=e.messages[0].get("content", ""),
+                    output=submission,
                     submitted=True,
                 )
             self._wait_for_next_turn_or_submit(e)
