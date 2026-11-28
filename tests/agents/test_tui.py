@@ -790,3 +790,95 @@ def test_tui_worker_recovers_after_error_and_supports_compact_new():
 
     asyncio.run(scenario())
 
+
+
+def test_tui_busy_steering_and_escape_interrupt(tmp_path):
+    import time
+    from types import SimpleNamespace
+
+    from minisweagent.environments.local import LocalEnvironment
+    from minisweagent.exceptions import UserInterruption
+    from minisweagent.models.utils.actions_toolcall import format_toolcall_observation_messages
+
+    class SteeringModel:
+        supports_streaming = True
+
+        def __init__(self):
+            self.config = SimpleNamespace(model_name="steer-model", provider_id="p", context_window=0)
+            self.calls = 0
+
+        def query(self, messages, on_stream_event=None, cancel_event=None, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                for _ in range(100):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise UserInterruption({"role": "user", "content": "x", "extra": {"interrupt_type": "UserCancel"}})
+                    time.sleep(0.02)
+            return {
+                "role": "assistant",
+                "content": "已按新指令完成",
+                "extra": {
+                    "actions": [
+                        {
+                            "command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+                            "tool_name": "bash",
+                            "tool_call_id": f"tc_{self.calls}",
+                            "args": {"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"},
+                        }
+                    ],
+                    "cost": 0.0,
+                },
+            }
+
+        def format_message(self, **kwargs):
+            return kwargs
+
+        def get_template_vars(self, **kwargs):
+            return {"model_name": "steer-model"}
+
+        def serialize(self):
+            return {"info": {"config": {"model": {"model_name": "steer-model"}}}}
+
+        def format_observation_messages(self, message, outputs, template_vars=None):
+            return format_toolcall_observation_messages(
+                actions=message.get("extra", {}).get("actions", []),
+                outputs=outputs,
+                observation_template="{{ output.output }}",
+                template_vars=template_vars,
+            )
+
+    agent = TuiAgent(
+        model=SteeringModel(),
+        env=LocalEnvironment(cwd=str(tmp_path)),
+        system_template="sys",
+        instance_template="{{task}}",
+        mode="yolo",
+        confirm_exit=True,
+        cost_limit=0.0,
+        step_limit=0,
+    )
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            chat_input.insert("先做旧任务")
+            await pilot.press("enter")
+            await _wait_until(lambda: app._busy, pilot)
+
+            chat_input.insert("立刻改做新任务")
+            await pilot.press("enter")
+            await _wait_until(lambda: not app._busy and agent.model.calls >= 2, pilot)
+
+            assert any(
+                m.get("extra", {}).get("interrupt_type") == "UserSteer"
+                and "立刻改做新任务" in m.get("content", "")
+                for m in agent.messages
+            )
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())

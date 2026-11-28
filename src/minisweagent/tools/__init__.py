@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import sys
+import threading
 from collections.abc import Callable
 from typing import Any
 
 from minisweagent.models.utils.actions_toolcall import BASH_TOOL
 from minisweagent.tools.base import ToolSpec
 from minisweagent.tools.deepseek_tools import OCR_FILE_SPEC, WEB_FETCH_SPEC, WEB_SEARCH_SPEC
-from minisweagent.tools.files import EDIT_FILE_SPEC, READ_FILE_SPEC, WRITE_FILE_SPEC
+from minisweagent.tools.files import (
+    EDIT_FILE_SPEC,
+    GREP_FILES_SPEC,
+    LIST_DIR_SPEC,
+    READ_FILE_SPEC,
+    WRITE_FILE_SPEC,
+)
 from minisweagent.tools.windows_bash import WINDOWS_BASH_TOOL_SPEC
 
 
@@ -25,7 +33,9 @@ BASH_TOOL_SPEC = ToolSpec(
     read_only=False,
     schema=BASH_TOOL,
     handler=_bash_placeholder,
-    format_input=lambda args: f"$ {args.get('command', '')}",
+    format_input=lambda args: f"$ [{args['cwd']}] {args.get('command', '')}"
+    if args.get("cwd")
+    else f"$ {args.get('command', '')}",
 )
 
 BUILTIN_TOOLS: dict[str, ToolSpec] = {
@@ -33,6 +43,8 @@ BUILTIN_TOOLS: dict[str, ToolSpec] = {
     "read_file": READ_FILE_SPEC,
     "edit_file": EDIT_FILE_SPEC,
     "write_file": WRITE_FILE_SPEC,
+    "list_dir": LIST_DIR_SPEC,
+    "grep_files": GREP_FILES_SPEC,
     "web_search": WEB_SEARCH_SPEC,
     "web_fetch": WEB_FETCH_SPEC,
     "ocr_file": OCR_FILE_SPEC,
@@ -70,13 +82,21 @@ class ToolRegistry:
     def allowed_tools(self) -> dict[str, dict[str, Any]]:
         return {spec.name: spec.schema for spec in self._tools.values()}
 
-    def execute(self, action: dict[str, Any], *, env: Any) -> dict[str, Any]:
+    def execute(
+        self,
+        action: dict[str, Any],
+        *,
+        env: Any,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         name = action.get("tool_name") or "bash"
         cwd = getattr(getattr(env, "config", None), "cwd", "") or os.getcwd()
         for hook in self._before_hooks:
             if blocked := hook(action, cwd):
                 return blocked
         if name == "bash":
+            if cancel_event is not None and "cancel_event" in inspect.signature(env.execute).parameters:
+                return env.execute(action, cancel_event=cancel_event)
             return env.execute(action)
         spec = self.get(name)
         if spec is None:

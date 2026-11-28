@@ -184,3 +184,35 @@ def test_litellm_model_streaming_downgrades_to_non_stream_and_records_usage(monk
     assert calls == [True, True, False]
     assert ("reset", "") in events
     assert res["extra"]["usage"] == {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
+
+def test_litellm_model_cancel_event_stops_stream():
+    import threading
+
+    from minisweagent.exceptions import UserInterruption
+
+    model = LitellmModel(model_name="openai/gpt-4o", cost_tracking="ignore_errors")
+    cancel = threading.Event()
+    closed = False
+
+    class FakeStream:
+        def __iter__(self):
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])
+            cancel.set()
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="more"))])
+
+        def close(self):
+            nonlocal closed
+            closed = True
+
+    with patch("minisweagent.models.litellm_model.litellm.completion", return_value=FakeStream()):
+        try:
+            model.query(
+                [{"role": "user", "content": "hi"}],
+                on_stream_event=lambda k, d: None,
+                cancel_event=cancel,
+            )
+            raise AssertionError("Expected UserInterruption")
+        except UserInterruption as e:
+            assert e.messages[0]["extra"]["interrupt_type"] == "UserCancel"
+    assert closed is True

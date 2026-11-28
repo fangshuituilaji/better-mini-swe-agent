@@ -262,3 +262,34 @@ def test_local_environment_shell_features():
     result = env.execute({"command": "echo $(echo 'nested')"})
     assert result["returncode"] == 0
     assert "nested" in result["output"]
+
+
+def test_local_environment_action_args_cwd(tmp_path):
+    """Test that action.args.cwd overrides the working directory."""
+    sub = tmp_path / "子目录 with space"
+    sub.mkdir()
+    env = LocalEnvironment(cwd=str(tmp_path))
+    result = env.execute({"command": "pwd", "args": {"command": "pwd", "cwd": "子目录 with space"}})
+    assert result["returncode"] == 0
+    assert str(sub.resolve()) in result["output"]
+
+
+def test_local_environment_cancel_event():
+    """Test that setting cancel_event kills the running command and raises UserInterruption."""
+    import threading
+
+    from minisweagent.exceptions import UserInterruption
+
+    env = LocalEnvironment(timeout=10)
+    cancel = threading.Event()
+    timer = threading.Timer(0.15, cancel.set)
+    timer.start()
+    try:
+        start = time.monotonic()
+        with pytest.raises(UserInterruption) as exc_info:
+            env.execute({"command": "sleep 5"}, cancel_event=cancel)
+        elapsed = time.monotonic() - start
+        assert elapsed < 2.0
+        assert exc_info.value.messages[0]["extra"]["interrupt_type"] == "UserCancel"
+    finally:
+        timer.cancel()

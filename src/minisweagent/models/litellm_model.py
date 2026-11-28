@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any, Literal
 import litellm
 from pydantic import BaseModel
 
-from minisweagent.exceptions import FormatError
+from minisweagent.exceptions import FormatError, UserInterruption
 from minisweagent.models import GLOBAL_MODEL_STATS
 from minisweagent.models.utils.actions_toolcall import (
     BASH_TOOL,
@@ -63,6 +64,7 @@ class LitellmModel:
         litellm.exceptions.ContextWindowExceededError,
         litellm.exceptions.AuthenticationError,
         KeyboardInterrupt,
+        UserInterruption,
     ]
 
     def __init__(self, *, config_class: Callable = LitellmModelConfig, **kwargs):
@@ -85,8 +87,17 @@ class LitellmModel:
         *,
         on_stream_event: Callable[[str, str], None] | None = None,
         use_stream: bool = True,
+        cancel_event: threading.Event | None = None,
         **kwargs,
     ):
+        if cancel_event is not None and cancel_event.is_set():
+            raise UserInterruption(
+                {
+                    "role": "user",
+                    "content": "[Model query interrupted by user]",
+                    "extra": {"interrupt_type": "UserCancel"},
+                }
+            )
         try:
             call_kwargs = self.config.model_kwargs | kwargs
             call_kwargs.setdefault("timeout", self.config.timeout)
@@ -119,20 +130,37 @@ class LitellmModel:
                     **call_kwargs,
                 )
             chunks: list[Any] = []
-            for chunk in stream:
-                chunks.append(chunk)
-                choices = getattr(chunk, "choices", None)
-                if not choices:
-                    continue
-                delta = getattr(choices[0], "delta", None)
-                if delta is None:
-                    continue
-                rc = delta.get("reasoning_content") if isinstance(delta, dict) else getattr(delta, "reasoning_content", None)
-                if rc:
-                    on_stream_event("reasoning", rc)
-                txt = delta.get("content") if isinstance(delta, dict) else getattr(delta, "content", None)
-                if txt:
-                    on_stream_event("content", txt)
+            try:
+                for chunk in stream:
+                    if cancel_event is not None and cancel_event.is_set():
+                        close_fn = getattr(stream, "close", None)
+                        if callable(close_fn):
+                            close_fn()
+                        raise UserInterruption(
+                            {
+                                "role": "user",
+                                "content": "[Model stream interrupted by user]",
+                                "extra": {"interrupt_type": "UserCancel"},
+                            }
+                        )
+                    chunks.append(chunk)
+                    choices = getattr(chunk, "choices", None)
+                    if not choices:
+                        continue
+                    delta = getattr(choices[0], "delta", None)
+                    if delta is None:
+                        continue
+                    rc = delta.get("reasoning_content") if isinstance(delta, dict) else getattr(delta, "reasoning_content", None)
+                    if rc:
+                        on_stream_event("reasoning", rc)
+                    txt = delta.get("content") if isinstance(delta, dict) else getattr(delta, "content", None)
+                    if txt:
+                        on_stream_event("content", txt)
+            except UserInterruption:
+                close_fn = getattr(stream, "close", None)
+                if callable(close_fn):
+                    close_fn()
+                raise
             if not chunks:
                 raise RuntimeError("Empty streaming response from model")
             rebuilt = litellm.stream_chunk_builder(chunks, messages=messages)
@@ -150,6 +178,7 @@ class LitellmModel:
 
     def query(self, messages: list[dict[str, str]], **kwargs) -> dict:
         on_stream_event = kwargs.pop("on_stream_event", None)
+        cancel_event = kwargs.pop("cancel_event", None)
         for attempt_idx, attempt in enumerate(retry(logger=logger, abort_exceptions=self.abort_exceptions)):
             with attempt:
                 if on_stream_event is not None and attempt_idx > 0:
@@ -159,6 +188,7 @@ class LitellmModel:
                     self._prepare_messages_for_api(messages),
                     on_stream_event=on_stream_event,
                     use_stream=use_stream,
+                    cancel_event=cancel_event,
                     **kwargs,
                 )
         cost_output = self._calculate_cost(response)

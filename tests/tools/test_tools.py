@@ -188,3 +188,38 @@ def test_deepseek_tools_settings_resolution(tmp_path, monkeypatch):
     assert res["returncode"] == 0
     assert post_mock.call_args.args[0] == "https://custom.deepseek.local/v1/tools/search"
     assert post_mock.call_args.kwargs["headers"]["Authorization"] == "Bearer sk-dedicated-tools"
+
+
+def test_list_dir_and_grep_files_chinese(tmp_path):
+    cn_dir = tmp_path / "01_文献综述"
+    cn_dir.mkdir()
+    (cn_dir / "笔记.md").write_text("# 标题一\n基于物理信息的方法\n# 标题二\n", encoding="utf-8")
+    (cn_dir / "other.txt").write_text("hello world\n", encoding="utf-8")
+
+    listed = BUILTIN_TOOLS["list_dir"].handler({"path": ".", "pattern": "01_*"}, str(tmp_path))
+    assert listed["returncode"] == 0
+    assert "01_文献综述/" in listed["output"]
+
+    listed_rec = BUILTIN_TOOLS["list_dir"].handler({"path": ".", "recursive": True}, str(tmp_path))
+    assert "01_文献综述/笔记.md" in listed_rec["output"]
+
+    grepped = BUILTIN_TOOLS["grep_files"].handler(
+        {"pattern": "^#", "path": "01_文献综述", "glob": "*.md"}, str(tmp_path)
+    )
+    assert grepped["returncode"] == 0
+    assert "笔记.md:1: # 标题一" in grepped["output"]
+    assert "笔记.md:3: # 标题二" in grepped["output"]
+
+
+def test_observation_preserves_chinese_without_unicode_escape():
+    from minisweagent.models.utils.actions_toolcall import format_toolcall_observation_messages
+
+    obs = format_toolcall_observation_messages(
+        actions=[{"tool_name": "list_dir", "tool_call_id": "c1", "args": {"path": "."}}],
+        outputs=[{"returncode": 0, "output": "01_文献综述/\n基于物理信息", "exception_info": ""}],
+        observation_template='{"returncode": {{ output.returncode }}, "output": {{ output.output | tojson }}}',
+    )
+    content = obs[0]["content"]
+    assert "01_文献综述" in content
+    assert "基于物理信息" in content
+    assert "\\u6587" not in content

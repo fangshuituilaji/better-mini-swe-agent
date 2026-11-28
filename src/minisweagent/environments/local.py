@@ -2,11 +2,14 @@ import os
 import platform
 import signal
 import subprocess
+import threading
+import time
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
-from minisweagent.exceptions import Submitted
+from minisweagent.exceptions import Submitted, UserInterruption
 from minisweagent.utils.serialize import recursive_merge
 
 
@@ -21,13 +24,40 @@ class LocalEnvironment:
         """This class executes bash commands directly on the local machine."""
         self.config = config_class(**kwargs)
 
-    def execute(self, action: dict, cwd: str = "", *, timeout: int | None = None) -> dict[str, Any]:
+    def execute(
+        self,
+        action: dict,
+        cwd: str = "",
+        *,
+        timeout: int | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Execute a command in the local environment and return the result as a dict."""
         command = action.get("command", "")
-        cwd = cwd or self.config.cwd or os.getcwd()
+        base_cwd = Path(cwd or self.config.cwd or os.getcwd())
+        req_cwd = (action.get("args") or {}).get("cwd") or action.get("cwd") or ""
+        if req_cwd:
+            p = Path(req_cwd)
+            target_cwd = str(p if p.is_absolute() else (base_cwd / p).resolve())
+        else:
+            target_cwd = str(base_cwd)
+        if not Path(target_cwd).is_dir():
+            return {
+                "output": f"Error: Working directory does not exist: {target_cwd}",
+                "returncode": 1,
+                "exception_info": "Invalid cwd",
+            }
         try:
-            result = _run(command, cwd, os.environ | self.config.env, timeout or self.config.timeout)
+            result = _run(
+                command,
+                target_cwd,
+                os.environ | self.config.env,
+                timeout or self.config.timeout,
+                cancel_event=cancel_event,
+            )
             output = {"output": result.stdout, "returncode": result.returncode, "exception_info": ""}
+        except UserInterruption:
+            raise
         except Exception as e:
             raw_output = getattr(e, "output", None)
             raw_output = (
@@ -69,8 +99,25 @@ class LocalEnvironment:
         }
 
 
-def _run(command: str, cwd: str, env: dict[str, str], timeout: int) -> subprocess.CompletedProcess[str]:
-    """Like subprocess.run, but kills the whole process group on timeout so no children are orphaned."""
+def _kill_process_group(process: subprocess.Popen[str]) -> None:
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        process.kill()
+
+
+def _run(
+    command: str,
+    cwd: str,
+    env: dict[str, str],
+    timeout: int,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Like subprocess.run, but kills the whole process group on timeout or cancellation."""
     process = subprocess.Popen(
         command,
         shell=True,
@@ -84,10 +131,39 @@ def _run(command: str, cwd: str, env: dict[str, str], timeout: int) -> subproces
         stderr=subprocess.STDOUT,
         start_new_session=os.name == "posix",
     )
-    try:
-        stdout, _ = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL) if os.name == "posix" else process.kill()
-        stdout, _ = process.communicate()
-        raise subprocess.TimeoutExpired(command, timeout, output=stdout)
-    return subprocess.CompletedProcess(command, process.returncode, stdout=stdout)
+    if cancel_event is None:
+        try:
+            stdout, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(process)
+            stdout, _ = process.communicate()
+            raise subprocess.TimeoutExpired(command, timeout, output=stdout)
+        return subprocess.CompletedProcess(command, process.returncode, stdout=stdout)
+
+    chunks: list[str] = []
+
+    def _reader() -> None:
+        if process.stdout is not None:
+            chunks.append(process.stdout.read())
+
+    reader = threading.Thread(target=_reader, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + timeout
+    while process.poll() is None:
+        if cancel_event.is_set():
+            _kill_process_group(process)
+            reader.join(timeout=1.0)
+            raise UserInterruption(
+                {
+                    "role": "user",
+                    "content": "[Command interrupted by user]",
+                    "extra": {"interrupt_type": "UserCancel"},
+                }
+            )
+        if time.monotonic() >= deadline:
+            _kill_process_group(process)
+            reader.join(timeout=1.0)
+            raise subprocess.TimeoutExpired(command, timeout, output="".join(chunks))
+        time.sleep(0.05)
+    reader.join(timeout=2.0)
+    return subprocess.CompletedProcess(command, process.returncode, stdout="".join(chunks))

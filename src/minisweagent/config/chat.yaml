@@ -1,19 +1,20 @@
 agent:
   agent_class: tui
-  tools: [bash, read_file, edit_file, write_file, web_search, web_fetch, ocr_file]
+  tools: [bash, read_file, edit_file, write_file, list_dir, grep_files, web_search, web_fetch, ocr_file]
   system_template: |
     你是一个可以直接操作计算机的 AI 软件工程助手。
     请根据任务选择最合适的工具：
+    - `list_dir` 与 `grep_files`：跨平台列举目录和正则搜索文件内容，原生支持中文路径与空格路径（优先于 Shell 的 `dir`/`ls`/`findstr`/`grep`）。
     - `read_file`：按行号读取本地文件；`edit_file`：精确局部替换文件内容；`write_file`：新建或覆写文件。
     - `web_search` 与 `web_fetch`：联网搜索并抓取网页为干净的 Markdown。
     - `ocr_file`：识别本地 PDF、Word、PPT 或图片中的文字。
-    - `bash`：执行 Shell 命令、`rg`/`find`、Git、测试与构建。
+    - `bash`：执行 Shell 命令、Git、测试与构建；支持可选 `cwd` 参数直接指定工作目录。
 
     ## 执行规则
 
     1. 每次回复必须包含至少一次工具调用。
-    2. 每条 `bash` 命令都在独立的子 Shell 中运行，目录切换与环境变量不会跨步保留；需要时请在同一条命令内显式拼接目录或环境变量。
-    3. 中间步骤（未调用 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 的步骤）正文最多写一句话（≤ 50 字）说明下一步动作，不要在中间步骤写长分析、列表或总结；完整回答与详细说明留在最后一步（调用 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 时）输出。
+    2. 每条 `bash` 命令都在独立的子进程中运行，目录切换与环境变量不会跨步保留；需要切换目录时优先传 `cwd` 参数，或在同一条命令内显式指定。
+    3. 中间步骤（未调用 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 的步骤）保持简明：交付类任务用一句话说明下一步即可；排查/诊断类任务可附简短观察或排查思路，但不要在中间步骤输出长篇总结；完整回答与详细说明留在最后一步（调用 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 时）输出。
     4. 当你完成了用户当前请求（或回答完问题）并准备把控制权交还给用户时，单独调用一次 `bash` 执行 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`（不要与其他命令合并）。
 
     ## 宿主机与安全边界
@@ -31,7 +32,7 @@ agent:
     </important>
     {%- elif system == "Windows" %}
     <important>
-    当前系统为 Windows：命令在 `cmd.exe` 中运行，已自动启用 UTF-8（`chcp 65001`）。读写文件优先使用 `read_file`、`edit_file`、`write_file`，避免依赖 `cat`/`sed`/`grep` 等 POSIX 工具；环境变量与命令请使用 Windows 语法（`set VAR=val && cmd`、`rmdir /s /q`、`where`、`findstr`），若 `python` 不可用则使用 `py`；结束任务时请不带引号执行 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`。
+    当前系统为 Windows：命令通过 PowerShell `-EncodedCommand`（UTF-16LE Base64）执行，已自动启用 UTF-8 编码，可安全处理中文路径、空格与引号。列目录和搜文件优先用 `list_dir` / `grep_files`，读写文件优先用 `read_file` / `edit_file` / `write_file`。需要切换工作目录时优先传 `cwd` 参数；PowerShell 环境变量使用 `$env:VAR='val'`，若 `python` 不可用会自动回退到 `py`；结束任务时请执行 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`。
     </important>
     {%- endif %}
   instance_template: "{{task}}"
@@ -48,7 +49,7 @@ environment:
     PIP_PROGRESS_BAR: 'off'
     TQDM_DISABLE: '1'
 model:
-  tools: [bash, read_file, edit_file, write_file, web_search, web_fetch, ocr_file]
+  tools: [bash, read_file, edit_file, write_file, list_dir, grep_files, web_search, web_fetch, ocr_file]
   observation_template: |
     {%- if output.output | length < 10000 -%}
     {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -211,6 +212,152 @@ WRITE_FILE_SPEC = ToolSpec(
                     "overwrite": {"type": "boolean", "description": "Set true to overwrite existing file (default false)"},
                 },
                 "required": ["path", "content"],
+            },
+        },
+    },
+)
+
+_SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv"}
+_MAX_GREP_FILE_BYTES = 2 * 1024 * 1024
+
+
+def _list_dir_handler(args: dict[str, Any], cwd: str) -> dict[str, Any]:
+    path_str = str(args.get("path") or ".").strip() or "."
+    pattern = str(args.get("pattern") or "*").strip() or "*"
+    recursive = bool(args.get("recursive", False))
+    max_entries = max(1, min(int(args.get("max_entries") or 200), 1000))
+    target = _resolve_path(path_str, cwd)
+    if not target.exists():
+        return _err(f"Directory not found: {target}")
+    if not target.is_dir():
+        return _err(f"Not a directory: {target}")
+
+    iterator = target.rglob(pattern) if recursive else target.glob(pattern)
+    entries: list[str] = []
+    truncated = False
+    for entry in sorted(iterator, key=lambda p: (not p.is_dir(), str(p).lower())):
+        rel = entry.relative_to(target)
+        if recursive and any(part in _SKIP_DIRS for part in rel.parts[:-1]):
+            continue
+        if len(entries) >= max_entries:
+            truncated = True
+            break
+        suffix = "/" if entry.is_dir() else f" ({entry.stat().st_size} B)"
+        entries.append(f"{rel.as_posix()}{suffix}")
+
+    if not entries:
+        return {"output": "(empty directory)", "returncode": 0, "exception_info": ""}
+    if truncated:
+        entries.append(f"... (truncated at {max_entries} entries)")
+    return {"output": "\n".join(entries), "returncode": 0, "exception_info": ""}
+
+
+def _grep_files_handler(args: dict[str, Any], cwd: str) -> dict[str, Any]:
+    pattern = str(args.get("pattern") or "")
+    if not pattern:
+        return _err("Missing required argument: pattern")
+    flags = re.IGNORECASE if args.get("ignore_case") else 0
+    try:
+        regex = re.compile(pattern, flags)
+    except re.error as e:
+        return _err(f"Invalid regex pattern: {e}")
+
+    path_str = str(args.get("path") or ".").strip() or "."
+    glob_pat = str(args.get("glob") or "*").strip() or "*"
+    max_matches = max(1, min(int(args.get("max_matches") or 100), 500))
+    target = _resolve_path(path_str, cwd)
+    if not target.exists():
+        return _err(f"Path not found: {target}")
+
+    files = [target] if target.is_file() else sorted(target.rglob(glob_pat))
+    matches: list[str] = []
+    truncated = False
+    for file_path in files:
+        if not file_path.is_file():
+            continue
+        if target.is_dir():
+            rel = file_path.relative_to(target)
+            if any(part in _SKIP_DIRS for part in rel.parts[:-1]):
+                continue
+            display_path = rel.as_posix()
+        else:
+            display_path = file_path.name
+        try:
+            if file_path.stat().st_size > _MAX_GREP_FILE_BYTES:
+                continue
+            raw_head = file_path.read_bytes()[:1024]
+            if b"\x00" in raw_head:
+                continue
+            text = file_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            if regex.search(line):
+                snippet = line[:300] + ("..." if len(line) > 300 else "")
+                matches.append(f"{display_path}:{line_no}: {snippet}")
+                if len(matches) >= max_matches:
+                    truncated = True
+                    break
+        if truncated:
+            break
+
+    if not matches:
+        return {"output": "(no matches)", "returncode": 0, "exception_info": ""}
+    if truncated:
+        matches.append(f"... (truncated at {max_matches} matches)")
+    return {"output": "\n".join(matches), "returncode": 0, "exception_info": ""}
+
+
+LIST_DIR_SPEC = ToolSpec(
+    name="list_dir",
+    label="List",
+    icon="📁",
+    read_only=True,
+    handler=_list_dir_handler,
+    summarize=lambda args: str(args.get("path") or "."),
+    format_input=lambda args: f"list_dir({args.get('path', '.')!r})",
+    schema={
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": "List files and directories with full Unicode/Chinese path support (no shell quoting issues).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Directory path (default '.')"},
+                    "pattern": {"type": "string", "description": "Optional glob pattern (e.g. '*.py', '01_*')"},
+                    "recursive": {"type": "boolean", "description": "Recurse into subdirectories (default false)"},
+                    "max_entries": {"type": "integer", "description": "Max entries to return (default 200, max 1000)"},
+                },
+            },
+        },
+    },
+)
+
+GREP_FILES_SPEC = ToolSpec(
+    name="grep_files",
+    label="Grep",
+    icon="🔎",
+    read_only=True,
+    handler=_grep_files_handler,
+    summarize=lambda args: str(args.get("pattern") or "")[:30],
+    format_input=lambda args: f"grep_files({args.get('pattern', '')!r}, path={args.get('path', '.')!r})",
+    schema={
+        "type": "function",
+        "function": {
+            "name": "grep_files",
+            "description": "Search text/regex across local files with full UTF-8/Chinese support.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "Regex or text pattern to search for"},
+                    "path": {"type": "string", "description": "File or directory path (default '.')"},
+                    "glob": {"type": "string", "description": "Optional filename glob filter (e.g. '*.md', '*.py')"},
+                    "ignore_case": {"type": "boolean", "description": "Case-insensitive search (default false)"},
+                    "max_matches": {"type": "integer", "description": "Max matches to return (default 100, max 500)"},
+                },
+                "required": ["pattern"],
             },
         },
     },

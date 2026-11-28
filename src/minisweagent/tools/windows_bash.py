@@ -11,18 +11,23 @@ WINDOWS_BASH_TOOL: dict[str, Any] = {
     "function": {
         "name": "bash",
         "description": (
-            "Execute a command on Windows (cmd.exe with UTF-8 codepage 65001 enabled automatically). "
-            "Use Windows syntax (`set VAR=val && cmd`, `rmdir /s /q`, `where`, `findstr`), "
-            "or `powershell -NoProfile -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; ...\"`. "
-            "Prefer `read_file`/`edit_file`/`write_file` for files. `python` automatically falls back to `py` if needed."
+            "Execute a PowerShell command on Windows via `-EncodedCommand` (UTF-16LE Base64) with UTF-8 encoding enabled. "
+            "Safely handles Chinese characters, spaces in paths, and quotes. "
+            "Use PowerShell syntax (`$env:VAR='val'`, `Get-ChildItem`, `Remove-Item -Recurse -Force`, `py -c \"...\"`). "
+            "Supports optional `cwd` parameter. Prefer `read_file`/`edit_file`/`write_file`/`list_dir`/`grep_files` for files/search. "
+            "`python` automatically falls back to `py` if needed."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "The Windows cmd.exe command to execute.",
-                }
+                    "description": "The PowerShell command/script to execute.",
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "Optional working directory for this command (defaults to workspace root).",
+                },
             },
             "required": ["command"],
         },
@@ -36,10 +41,12 @@ def _windows_bash_placeholder(args: dict[str, Any], cwd: str) -> dict[str, Any]:
 
 WINDOWS_BASH_TOOL_SPEC = ToolSpec(
     name="bash",
-    label="WinShell",
+    label="PowerShell",
     icon="🪟",
     read_only=False,
     schema=WINDOWS_BASH_TOOL,
     handler=_windows_bash_placeholder,
-    format_input=lambda args: f"cmd> {args.get('command', '')}",
+    format_input=lambda args: f"PS [{args['cwd']}]> {args.get('command', '')}"
+    if args.get("cwd")
+    else f"PS> {args.get('command', '')}",
 )

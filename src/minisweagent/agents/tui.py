@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import inspect
 import os
 import queue
 import re
@@ -892,6 +893,7 @@ class MiniTuiApp(App[None]):
     BINDINGS = [
         Binding("ctrl+d", "quit_app", "退出", show=False),
         Binding("ctrl+c", "interrupt_or_quit", "中断/退出", show=False),
+        Binding("escape", "interrupt_busy", "中断", show=False),
     ]
 
     def __init__(
@@ -928,7 +930,7 @@ class MiniTuiApp(App[None]):
                 yield ChatInput(id="chat-input")
             with Horizontal(id="bottom-meta"):
                 yield Static(
-                    "Enter 发送 · Shift+Enter 换行 · 点击卡片展开/收起 · /provider 模型 · /tools 工具API · /compact · /new · /exit",
+                    "Enter 发送(执行中可插话) · Shift+Enter 换行 · Esc 中断 · /provider · /tools · /compact · /new · /exit",
                     id="hint-bar",
                     markup=False,
                 )
@@ -1229,8 +1231,18 @@ class MiniTuiApp(App[None]):
         if text == "/h":
             chat_input.clear()
             self.add_system_note(
-                "可用命令：/provider (或 /p) 模型供应商 · /tools 工具API · /model <名称> 切换模型 · /compact 压缩上下文 · /new 新会话 · /y 自动 · /c 确认 · /exit 退出 · Shift+Enter 换行"
+                "可用命令：/provider (或 /p) 模型供应商 · /tools 工具API · /model <名称> 切换模型 · /compact 压缩上下文 · /new 新会话 · /stop 停止(或 Esc) · /y 自动 · /c 确认 · /exit 退出 · 执行中发消息可直接插话"
             )
+            return
+        if text == "/stop":
+            chat_input.clear()
+            if self._busy:
+                if self._awaiting_confirm:
+                    self._resolve_confirm(False, "用户中断执行")
+                self.agent.request_interrupt()
+                self.set_busy(True, "正在中断...")
+            else:
+                self.add_system_note("当前没有正在执行的任务。")
             return
         if text == "/compact":
             chat_input.clear()
@@ -1297,7 +1309,13 @@ class MiniTuiApp(App[None]):
                 self.add_system_note(f"切换模型失败: {e}", error=True)
             return
         if self._busy:
-            self.add_system_note("Agent 正在处理中，请稍候...")
+            chat_input.clear()
+            if self._awaiting_confirm:
+                self._resolve_confirm(False, "用户插话转向")
+            self.add_user_message(text)
+            self._scroll_to_bottom()
+            self.agent.request_interrupt(steer_message=text)
+            self.set_busy(True, "正在中断并转向...")
             return
         if getattr(self.agent.model, "_unconfigured", False):
             self.add_system_note("尚未配置模型供应商，请先在弹窗中选择或添加供应商。")
@@ -1372,13 +1390,26 @@ class MiniTuiApp(App[None]):
 
     def action_quit_app(self) -> None:
         self.agent._stop_event.set()
+        self.agent.request_interrupt()
         self.agent._input_queue.put(None)
         self.agent._confirm_queue.put((False, "用户已退出"))
         self.exit()
 
+    def action_interrupt_busy(self) -> None:
+        if self._awaiting_confirm:
+            self._resolve_confirm(False, "用户中断执行")
+            return
+        if self._busy:
+            self.agent.request_interrupt()
+            self.set_busy(True, "正在中断...")
+
     def action_interrupt_or_quit(self) -> None:
         if self._awaiting_confirm:
             self._resolve_confirm(False, "用户中断执行")
+            return
+        if self._busy:
+            self.agent.request_interrupt()
+            self.set_busy(True, "正在中断...")
             return
         self.action_quit_app()
 
@@ -1465,7 +1496,46 @@ class TuiAgent(DefaultAgent):
         self._model_factory = model_factory
         self._base_model_config: dict[str, Any] = dict(getattr(self.model, "_model_config", {}) or {})
         self._stop_event = threading.Event()
+        self._interrupt_event = threading.Event()
+        self._steer_lock = threading.Lock()
+        self._steer_message: str | None = None
         self._session_started = False
+
+    def request_interrupt(self, steer_message: str | None = None) -> None:
+        with self._steer_lock:
+            if steer_message is not None:
+                self._steer_message = steer_message
+            self._interrupt_event.set()
+
+    def _resolve_interrupt(self) -> dict[str, Any]:
+        with self._steer_lock:
+            steer = self._steer_message
+            self._steer_message = None
+            self._interrupt_event.clear()
+        if steer:
+            return {
+                "role": "user",
+                "content": f"[User interrupted and redirected]: {steer}",
+                "extra": {"interrupt_type": "UserSteer", "steer_message": steer},
+            }
+        if self._app is not None:
+            self._call_ui(self._app.add_system_note, "已中断当前操作，等待你的下一条指令。")
+            self._call_ui(self._app.set_busy, False)
+            next_input = self._input_queue.get()
+            if next_input is None or self._stop_event.is_set():
+                raise Submitted(
+                    {"role": "exit", "content": "", "extra": {"exit_status": "UserExit", "submission": ""}}
+                )
+            return {
+                "role": "user",
+                "content": next_input,
+                "extra": {"interrupt_type": "UserNewTask"},
+            }
+        return {
+            "role": "user",
+            "content": "[Interrupted by user]",
+            "extra": {"interrupt_type": "UserCancel"},
+        }
 
     def _build_base_model_config(self) -> dict[str, Any]:
         if self._base_model_config:
@@ -1609,6 +1679,9 @@ class TuiAgent(DefaultAgent):
             if self.compact_context() and self._app is not None:
                 self._call_ui(self._app.add_system_note, "上下文接近窗口上限，已自动压缩早期历史。")
 
+        if self._interrupt_event.is_set():
+            raise UserInterruption(self._resolve_interrupt())
+
         if self._app is None or not getattr(self.model, "supports_streaming", False):
             if self._app is not None:
                 self._call_ui(self._app.set_busy, True, "思考中...")
@@ -1693,19 +1766,33 @@ class TuiAgent(DefaultAgent):
                     self._call_ui(self._app.append_assistant_stream, assistant_md, chunk_text)
                     last_flush = now
 
+        query_sig = inspect.signature(self.model.query)
+        accepts_cancel = "cancel_event" in query_sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in query_sig.parameters.values()
+        )
+        query_kwargs: dict[str, Any] = {"on_stream_event": on_stream_event}
+        if accepts_cancel:
+            query_kwargs["cancel_event"] = self._interrupt_event
+
         try:
-            message = self.model.query(self.messages, on_stream_event=on_stream_event)
+            message = self.model.query(self.messages, **query_kwargs)
+        except UserInterruption:
+            cleanup()
+            raise UserInterruption(self._resolve_interrupt())
         except Exception as e:
             cleanup()
             if "context" in str(e).lower() and ("exceed" in str(e).lower() or "length" in str(e).lower()):
                 if self.compact_context():
                     if self._app is not None:
                         self._call_ui(self._app.add_system_note, "检测到上下文超限，已自动压缩历史并重试...")
-                    message = self.model.query(self.messages, on_stream_event=on_stream_event)
+                    message = self.model.query(self.messages, **query_kwargs)
                 else:
                     raise
             else:
                 raise
+        if self._interrupt_event.is_set():
+            cleanup()
+            raise UserInterruption(self._resolve_interrupt())
 
         if thinking_card is not None:
             final_rc = message.get("reasoning_content") or "".join(reasoning_buf)
@@ -1758,8 +1845,19 @@ class TuiAgent(DefaultAgent):
         actions = message.get("extra", {}).get("actions", [])
         outputs: list[dict] = []
         last_card: ToolCallCard | None = None
+        interrupted_cancel = False
         try:
             for action in actions:
+                if self._interrupt_event.is_set():
+                    outputs.append(
+                        {
+                            "output": "[Command interrupted by user]",
+                            "returncode": -1,
+                            "exception_info": "Interrupted by user",
+                        }
+                    )
+                    interrupted_cancel = True
+                    break
                 tool_name = action.get("tool_name") or "bash"
                 cmd = action.get("command", "")
                 args = action.get("args") if isinstance(action.get("args"), dict) else {"command": cmd}
@@ -1800,7 +1898,27 @@ class TuiAgent(DefaultAgent):
                             }
                         )
                 self._call_ui(self._app.set_busy, True, "执行中..." if tool_name != "bash" else "执行命令中...")
-                out = self._tool_registry.execute(action, env=self.env)
+                try:
+                    out = self._tool_registry.execute(action, env=self.env, cancel_event=self._interrupt_event)
+                except UserInterruption as ue:
+                    if ue.messages and ue.messages[0].get("extra", {}).get("interrupt_type") == "UserCancel":
+                        out = {
+                            "output": "[Command interrupted by user]",
+                            "returncode": -1,
+                            "exception_info": "Interrupted by user",
+                        }
+                        outputs.append(out)
+                        if last_card is not None:
+                            self._call_ui(
+                                self._app.update_tool_card,
+                                last_card,
+                                returncode=-1,
+                                output=out["output"],
+                                exception_info=out["exception_info"],
+                            )
+                        interrupted_cancel = True
+                        break
+                    raise
                 outputs.append(out)
                 if last_card is not None:
                     self._call_ui(
@@ -1846,6 +1964,8 @@ class TuiAgent(DefaultAgent):
             result = super().add_messages(
                 *self.model.format_observation_messages(message, outputs, self.get_template_vars())
             )
+        if interrupted_cancel:
+            raise UserInterruption(self._resolve_interrupt())
         return result
 
     def _wait_for_next_turn_or_submit(self, e: Submitted) -> NoReturn:

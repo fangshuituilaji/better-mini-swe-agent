@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import codecs
 import ctypes
 import os
@@ -10,11 +11,14 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from minisweagent.environments.local import LocalEnvironmentConfig
-from minisweagent.exceptions import Submitted
+from minisweagent.exceptions import Submitted, UserInterruption
 from minisweagent.utils.serialize import recursive_merge
 
 _PY_CMD_RE = re.compile(r"(^|[&|;]\s*)(?:python3|python)(?=\s|$)")
@@ -93,9 +97,32 @@ def rewrite_python_command(command: str, *, which: Callable[[str], str | None] =
     return _PY_CMD_RE.sub(lambda m: f"{m.group(1)}py", command, count=1)
 
 
+_PS_UTF8_PRELUDE = (
+    "$OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
+    "[Console]::InputEncoding = [Text.Encoding]::UTF8\n"
+    "$env:PYTHONIOENCODING = 'utf-8'\n"
+    "$env:PYTHONUTF8 = '1'\n"
+)
+
+
+def build_windows_powershell_cmdline(command: str) -> list[str]:
+    """Encode command as UTF-16LE Base64 for PowerShell -EncodedCommand to avoid cmd.exe quoting/Unicode issues."""
+    script = _PS_UTF8_PRELUDE + command
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        encoded,
+    ]
+
+
 def build_windows_cmdline(command: str) -> list[str]:
-    """Wrap command with `chcp 65001>nul & <cmd>` so UTF-8 works even if chcp fails."""
-    return ["cmd.exe", "/d", "/s", "/c", f"chcp 65001>nul & {command}"]
+    """Backward-compatible alias for build_windows_powershell_cmdline."""
+    return build_windows_powershell_cmdline(command)
 
 
 def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
@@ -121,35 +148,77 @@ class WindowsLocalEnvironment:
         self.config = config_class(**kwargs)
         init_windows_console_utf8()
 
-    def execute(self, action: dict, cwd: str = "", *, timeout: int | None = None) -> dict[str, Any]:
-        """Execute a command in a detached Windows cmd.exe and decode output safely."""
+    def execute(
+        self,
+        action: dict,
+        cwd: str = "",
+        *,
+        timeout: int | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Execute a command in a detached Windows PowerShell process and decode output safely."""
         command = rewrite_python_command(action.get("command", ""))
-        cwd = cwd or self.config.cwd or os.getcwd()
-        argv = build_windows_cmdline(command)
+        base_cwd = Path(cwd or self.config.cwd or os.getcwd())
+        req_cwd = (action.get("args") or {}).get("cwd") or action.get("cwd") or ""
+        if req_cwd:
+            p = Path(req_cwd)
+            target_cwd = str(p if p.is_absolute() else (base_cwd / p).resolve())
+        else:
+            target_cwd = str(base_cwd)
+        if not Path(target_cwd).is_dir():
+            return {
+                "output": f"Error: Working directory does not exist: {target_cwd}",
+                "returncode": 1,
+                "exception_info": "Invalid cwd",
+            }
+        argv = build_windows_powershell_cmdline(command)
         env = os.environ | self.config.env | {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
         effective_timeout = timeout or self.config.timeout
         fallback_enc: str | None = None
         try:
             process = subprocess.Popen(
                 argv,
-                cwd=cwd,
+                cwd=target_cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            try:
-                raw_out, _ = process.communicate(timeout=effective_timeout)
-            except subprocess.TimeoutExpired:
-                _kill_process_tree(process)
-                raw_out, _ = process.communicate()
-                text_out, _ = decode_output(raw_out)
-                raise subprocess.TimeoutExpired(command, effective_timeout, output=text_out)
+            chunks: list[bytes] = []
+
+            def _reader() -> None:
+                if process.stdout is not None:
+                    chunks.append(process.stdout.read())
+
+            reader = threading.Thread(target=_reader, daemon=True)
+            reader.start()
+            deadline = time.monotonic() + effective_timeout
+            while process.poll() is None:
+                if cancel_event is not None and cancel_event.is_set():
+                    _kill_process_tree(process)
+                    reader.join(timeout=1.0)
+                    raise UserInterruption(
+                        {
+                            "role": "user",
+                            "content": "[Command interrupted by user]",
+                            "extra": {"interrupt_type": "UserCancel"},
+                        }
+                    )
+                if time.monotonic() >= deadline:
+                    _kill_process_tree(process)
+                    reader.join(timeout=1.0)
+                    text_out, _ = decode_output(b"".join(chunks))
+                    raise subprocess.TimeoutExpired(command, effective_timeout, output=text_out)
+                time.sleep(0.05)
+            reader.join(timeout=2.0)
+            raw_out = b"".join(chunks)
             text_out, fallback_enc = decode_output(raw_out)
             output: dict[str, Any] = {"output": text_out, "returncode": process.returncode, "exception_info": ""}
             if fallback_enc:
                 output["extra"] = {"encoding_fallback": fallback_enc}
+        except UserInterruption:
+            raise
         except Exception as e:
             raw_err = getattr(e, "output", None)
             if isinstance(raw_err, bytes):

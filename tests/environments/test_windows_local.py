@@ -1,5 +1,6 @@
 """Tests for Windows-isolated shell environment, UTF-8/OEM decoding, and platform tool isolation."""
 
+import base64
 import codecs
 
 from minisweagent.environments import get_environment_class
@@ -7,6 +8,7 @@ from minisweagent.environments.local import LocalEnvironment
 from minisweagent.environments.windows_local import (
     WindowsLocalEnvironment,
     build_windows_cmdline,
+    build_windows_powershell_cmdline,
     decode_output,
     rewrite_python_command,
 )
@@ -32,9 +34,20 @@ def test_decode_output_utf8_bom_gbk_emoji():
 
 
 def test_build_windows_cmdline_and_python_rewrite():
-    argv = build_windows_cmdline("echo 中文")
-    assert argv[:4] == ["cmd.exe", "/d", "/s", "/c"]
-    assert argv[4] == "chcp 65001>nul & echo 中文"
+    cmd = 'py -c "import os; print(\'中文路径\')"'
+    argv = build_windows_powershell_cmdline(cmd)
+    assert argv[:6] == [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+    ]
+    decoded = base64.b64decode(argv[6]).decode("utf-16-le")
+    assert "[Text.Encoding]::UTF8" in decoded
+    assert cmd in decoded
+    assert build_windows_cmdline(cmd) == argv
 
     only_py = lambda name: "C:\\Windows\\py.exe" if name == "py" else None
     assert rewrite_python_command("python -V", which=only_py) == "py -V"
@@ -55,5 +68,7 @@ def test_platform_isolation_between_posix_and_windows():
     win_reg = create_tool_registry(["bash"], platform="win32")
     assert posix_reg.get("bash").label == "Bash"
     assert posix_reg.get("bash").icon == "⚡"
-    assert win_reg.get("bash").label == "WinShell"
+    assert "cwd" in posix_reg.get("bash").schema["function"]["parameters"]["properties"]
+    assert win_reg.get("bash").label == "PowerShell"
     assert win_reg.get("bash").icon == "🪟"
+    assert "cwd" in win_reg.get("bash").schema["function"]["parameters"]["properties"]
