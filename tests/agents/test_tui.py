@@ -81,6 +81,10 @@ def test_tui_tool_cards_collapse_expand_and_status():
 
     async def scenario():
         async with app.run_test(size=(120, 40)) as pilot:
+            assert "border-left: thick" not in MiniTuiApp.CSS
+            assert app.query_one("#input-box") is not None
+            assert app.query_one("#input-prompt") is not None
+
             chat_input = app.query_one("#chat-input", ChatInput)
             chat_input.insert("检查一下环境")
             await pilot.press("enter")
@@ -91,11 +95,12 @@ def test_tui_tool_cards_collapse_expand_and_status():
             assert all(c.collapsed for c in cards)
 
             assert cards[0].has_class("success")
-            assert "[green]●[/green]" in str(cards[0].title)
+            assert "[#4ade80]●[/]" in str(cards[0].title)
+            assert "1 行" in str(cards[0].title)
             assert cards[1].has_class("error")
-            assert "[red]●[/red]" in str(cards[1].title)
+            assert "[#f87171]●[/]" in str(cards[1].title)
             assert cards[2].has_class("success")
-            assert "[green]●[/green]" in str(cards[2].title)
+            assert "[#4ade80]●[/]" in str(cards[2].title)
 
             # Click first two card titles to expand and inspect command + output
             titles = list(app.query("ToolCallCard CollapsibleTitle"))
@@ -110,6 +115,9 @@ def test_tui_tool_cards_collapse_expand_and_status():
             assert cards[1].collapsed is False
             assert "exit 1" in cards[1].command_text
             assert "boom" in cards[1].output_text
+
+            svg = app.export_screenshot()
+            assert "<svg" in svg
 
             # Exit via /exit in the fixed input box
             chat_input.insert("/exit")

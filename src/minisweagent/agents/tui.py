@@ -6,8 +6,11 @@ import os
 import queue
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Literal, NoReturn
+
+from rich.markup import escape
 
 from textual import events
 from textual.app import App, ComposeResult
@@ -70,6 +73,7 @@ class ChatInput(TextArea):
         super().__init__(
             soft_wrap=True,
             show_line_numbers=False,
+            highlight_cursor_line=False,
             placeholder="输入消息，Enter 发送 · Ctrl+J 换行 · /y 自动 · /c 确认 · /exit 退出",
             **kwargs,
         )
@@ -92,6 +96,7 @@ class ToolCallCard(Collapsible):
     """Collapsible card displaying a bash command and its output with status color."""
 
     def __init__(self, command: str, **kwargs: Any) -> None:
+        self._started_at = time.monotonic()
         self.command_text = command
         self.output_text = "(执行中...)"
         self._cmd_widget = Static(f"$ {command}", markup=False, classes="tool-cmd")
@@ -99,10 +104,10 @@ class ToolCallCard(Collapsible):
         super().__init__(
             self._cmd_widget,
             self._out_widget,
-            title="[yellow]●[/yellow] Bash · 执行中...",
+            title="[#fbbf24]●[/] [bold #e4e4e7]Bash[/] [#71717a]执行中…[/]",
             collapsed=True,
-            collapsed_symbol="▶",
-            expanded_symbol="▼",
+            collapsed_symbol="▸",
+            expanded_symbol="▾",
             classes="tool-card running",
             **kwargs,
         )
@@ -118,7 +123,10 @@ class ToolCallCard(Collapsible):
     ) -> None:
         """Update card status color, title, and output body."""
         self.remove_class("running", "success", "error")
+        elapsed = time.monotonic() - self._started_at
+        dur = f"{elapsed:.1f}s"
         clean_out = output.rstrip()
+        n_lines = len(clean_out.splitlines()) if clean_out else 0
         parts = [p for p in (exception_info, clean_out) if p]
         body = "\n".join(parts) if parts else "(无输出)"
         self.output_text = body
@@ -126,17 +134,18 @@ class ToolCallCard(Collapsible):
 
         if rejected:
             self.add_class("error")
-            self.title = "[red]●[/red] Bash · 已拒绝"
+            self.title = "[#f87171]●[/] [bold #e4e4e7]Bash[/] [#f87171]已拒绝[/]"
         elif submitted:
             self.add_class("success")
-            self.title = "[green]●[/green] Bash · 完成"
+            self.title = f"[#4ade80]●[/] [bold #e4e4e7]Bash[/] [#71717a]完成 · {dur}[/]"
         elif returncode == 0:
             self.add_class("success")
-            self.title = "[green]●[/green] Bash · 成功"
+            lines_info = f" · {n_lines} 行" if n_lines else ""
+            self.title = f"[#4ade80]●[/] [bold #e4e4e7]Bash[/] [#71717a]成功 · {dur}{lines_info}[/]"
         else:
             self.add_class("error")
             suffix = f" (exit {returncode})" if returncode is not None else ""
-            self.title = f"[red]●[/red] Bash · 失败{suffix}"
+            self.title = f"[#f87171]●[/] [bold #e4e4e7]Bash[/] [#f87171]失败{suffix}[/] [#71717a]· {dur}[/]"
 
 
 class MiniTuiApp(App[None]):
@@ -145,77 +154,129 @@ class MiniTuiApp(App[None]):
     CSS = """
     Screen {
         layout: vertical;
-        background: $surface;
+        background: #141417;
+        color: #e4e4e7;
+        scrollbar-size: 1 1;
+        scrollbar-color: #3f3f46;
+        scrollbar-color-hover: #52525b;
+        scrollbar-color-active: #71717a;
+        scrollbar-background: #141417;
+        scrollbar-background-hover: #141417;
+        scrollbar-background-active: #141417;
     }
 
     #top-bar {
         dock: top;
         height: 1;
-        background: $panel;
-        color: $text-muted;
+        background: #1a1a20;
+        color: #a1a1aa;
         padding: 0 2;
     }
 
     #chat-scroll {
         height: 1fr;
         padding: 1 2;
+        background: #141417;
+        scrollbar-size: 1 1;
+        scrollbar-color: #3f3f46;
+        scrollbar-color-hover: #52525b;
+        scrollbar-color-active: #71717a;
+        scrollbar-background: #141417;
+        scrollbar-background-hover: #141417;
+        scrollbar-background-active: #141417;
     }
 
     .user-msg {
-        background: $panel;
-        border-left: thick $accent;
-        padding: 0 1;
-        margin: 1 0 0 0;
-        color: $text;
+        background: #1f1f26;
+        padding: 0 2;
+        margin: 1 0;
+        color: #f4f4f5;
     }
 
     .assistant-msg {
         margin: 1 0 0 0;
-        padding: 0 1;
+        padding: 0 2;
+        background: transparent;
+        color: #e4e4e7;
     }
 
     .system-note {
-        color: $text-muted;
-        margin: 0 0 0 1;
+        color: #71717a;
+        padding: 0 2;
     }
 
     .error-note {
-        color: $error;
-        margin: 1 0 0 1;
+        color: #f87171;
+        padding: 0 2;
+        margin: 1 0 0 0;
     }
 
-    ToolCallCard.tool-card {
+    ToolCallCard {
+        width: 1fr;
+        height: auto;
+        background: transparent;
+        border: none;
+        padding: 0;
         margin: 0 0 0 1;
+    }
+
+    ToolCallCard:focus-within {
+        background-tint: transparent;
+    }
+
+    ToolCallCard > CollapsibleTitle {
+        width: 1fr;
+        height: auto;
         padding: 0 1;
-        background: $panel 60%;
-        border-left: thick $warning;
+        background: transparent;
+        color: #e4e4e7;
+        text-style: none;
     }
 
-    ToolCallCard.tool-card.running {
-        border-left: thick $warning;
+    ToolCallCard > CollapsibleTitle:hover,
+    ToolCallCard > CollapsibleTitle:focus {
+        background: #1f1f26;
+        color: #fafafa;
+        text-style: none;
     }
 
-    ToolCallCard.tool-card.success {
-        border-left: thick $success;
+    ToolCallCard > Contents {
+        margin: 0 1 1 3;
+        padding: 1 2;
+        background: #1a1a20;
+        border-left: solid #3f3f46;
     }
 
-    ToolCallCard.tool-card.error {
-        border-left: thick $error;
+    ToolCallCard.running > Contents {
+        border-left: solid #fbbf24;
+    }
+
+    ToolCallCard.success > Contents {
+        border-left: solid #4ade80;
+    }
+
+    ToolCallCard.error > Contents {
+        border-left: solid #f87171;
     }
 
     .tool-cmd {
-        color: $accent;
+        color: #e5a97c;
         text-style: bold;
         margin-bottom: 1;
     }
 
     .tool-out {
-        color: $text-muted;
+        color: #a1a1aa;
+    }
+
+    ToolCallCard.error .tool-out {
+        color: #fca5a5;
     }
 
     #status-line {
-        color: $warning;
-        margin: 1 0 0 1;
+        color: #d97757;
+        padding: 0 2;
+        margin: 1 0 0 0;
         display: none;
     }
 
@@ -225,8 +286,8 @@ class MiniTuiApp(App[None]):
 
     #confirm-bar {
         display: none;
-        background: $panel;
-        border-top: solid $warning;
+        background: #1f1f26;
+        border-top: solid #fbbf24;
         padding: 1 2;
         height: auto;
     }
@@ -236,7 +297,7 @@ class MiniTuiApp(App[None]):
     }
 
     #confirm-cmd {
-        color: $text;
+        color: #f4f4f5;
         margin-bottom: 1;
     }
 
@@ -252,18 +313,46 @@ class MiniTuiApp(App[None]):
         dock: bottom;
         height: auto;
         padding: 0 2 1 2;
-        background: $surface;
+        background: #141417;
+    }
+
+    #input-box {
+        height: auto;
+        background: #1a1a20;
+        border-top: solid #2e2e38;
+        border-bottom: solid #2e2e38;
+        padding: 0 1;
+    }
+
+    #input-box:focus-within {
+        border-top: solid #d97757;
+        border-bottom: solid #d97757;
+    }
+
+    #input-prompt {
+        width: 2;
+        height: 1;
+        color: #d97757;
+        text-style: bold;
+        margin-top: 1;
     }
 
     #chat-input {
-        height: 4;
-        border: round $accent;
-        background: $panel;
+        width: 1fr;
+        height: 3;
+        border: none;
+        background: transparent;
+        color: #f4f4f5;
+        padding: 1 0 0 0;
+    }
+
+    #chat-input:focus {
+        border: none;
     }
 
     #hint-bar {
         height: 1;
-        color: $text-muted;
+        color: #71717a;
         padding: 0 1;
     }
     """
@@ -288,7 +377,7 @@ class MiniTuiApp(App[None]):
         self._worker_thread: threading.Thread | None = None
 
     def compose(self) -> ComposeResult:
-        yield Static(self._format_top_bar(), id="top-bar", markup=False)
+        yield Static(self._format_top_bar(), id="top-bar", markup=True)
         with VerticalScroll(id="chat-scroll"):
             yield Static("", id="status-line")
         with Vertical(id="confirm-bar"):
@@ -297,9 +386,11 @@ class MiniTuiApp(App[None]):
                 yield Button("执行 (Enter)", id="confirm-yes", variant="success")
                 yield Button("拒绝 (Esc)", id="confirm-no", variant="error")
         with Vertical(id="input-dock"):
-            yield ChatInput(id="chat-input")
+            with Horizontal(id="input-box"):
+                yield Static("❯", id="input-prompt")
+                yield ChatInput(id="chat-input")
             yield Static(
-                "Enter 发送 · Ctrl+J 换行 · 点击工具卡片展开/收起 · /y 自动 · /c 确认 · /exit 退出",
+                "Enter 发送 · Ctrl+J 换行 · 点击工具展开/收起 · /y 自动 · /c 确认 · /exit 退出",
                 id="hint-bar",
                 markup=False,
             )
@@ -310,7 +401,13 @@ class MiniTuiApp(App[None]):
         home = str(Path.home())
         if cwd.startswith(home):
             cwd = "~" + cwd[len(home) :]
-        return f"mini-swe-agent · {model_name} · {cwd} · {self.agent.config.mode} · ${self.agent.cost:.2f}"
+        mode = self.agent.config.mode
+        mode_text = f"[#4ade80]{mode}[/]" if mode == "yolo" else f"[#fbbf24]{mode}[/]"
+        return (
+            f"[bold #d97757]◆ mini[/]  [#52525b]│[/]  [#a1a1aa]{escape(model_name)}[/]  "
+            f"[#52525b]·[/]  [#71717a]{escape(cwd)}[/]  [#52525b]·[/]  {mode_text}  "
+            f"[#52525b]·[/]  [#71717a]${self.agent.cost:.2f}[/]"
+        )
 
     def refresh_top_bar(self) -> None:
         self.query_one("#top-bar", Static).update(self._format_top_bar())
@@ -336,7 +433,7 @@ class MiniTuiApp(App[None]):
         scroll.scroll_end(animate=False)
 
     def add_user_message(self, text: str) -> None:
-        self._mount_before_status(Static(f"> {text}", markup=False, classes="user-msg"))
+        self._mount_before_status(Static(f"[bold #d97757]❯[/] {escape(text)}", markup=True, classes="user-msg"))
 
     def add_assistant_message(self, text: str) -> None:
         self._mount_before_status(Markdown(text, classes="assistant-msg"))
