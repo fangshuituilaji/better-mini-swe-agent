@@ -12,7 +12,7 @@ from rich.console import Console
 
 from minisweagent import global_config_dir
 from minisweagent.agents import get_agent
-from minisweagent.agents.utils.prompt_user import _multiline_prompt
+from minisweagent.agents.utils.prompt_user import _multiline_prompt, prompt_session
 from minisweagent.config import builtin_config_dir, get_config_from_spec
 from minisweagent.environments import get_environment
 from minisweagent.models import get_model
@@ -92,9 +92,29 @@ def main(
     config = recursive_merge(*configs)
 
     if (run_task := config.get("run", {}).get("task", UNSET)) is UNSET:
-        console.print("[bold yellow]What do you want to do?")
-        run_task = _multiline_prompt()
-        console.print("[bold green]Got that, thanks![/bold green]")
+        if config.get("agent", {}).get("chat_mode"):
+            console.print(
+                f"[dim]mini chat ({config.get('agent', {}).get('mode', 'yolo')}) · /h help · /m multiline · /exit quit[/dim]"
+            )
+            while True:
+                try:
+                    raw = prompt_session.prompt("> ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    return None
+                if not raw:
+                    continue
+                if raw in {"/exit", "/quit"}:
+                    return None
+                if raw == "/m":
+                    raw = _multiline_prompt().strip()
+                    if not raw:
+                        continue
+                run_task = raw
+                break
+        else:
+            console.print("[bold yellow]What do you want to do?")
+            run_task = _multiline_prompt()
+            console.print("[bold green]Got that, thanks![/bold green]")
 
     model = get_model(config=config.get("model", {}))
     env = get_environment(config.get("environment", {}), default_type="local")

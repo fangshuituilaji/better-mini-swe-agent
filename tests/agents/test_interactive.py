@@ -7,6 +7,7 @@ import yaml
 
 from minisweagent.agents.interactive import InteractiveAgent
 from minisweagent.environments.local import LocalEnvironment
+from minisweagent.exceptions import FormatError
 from minisweagent.models.test_models import (
     DeterministicModel,
     DeterministicResponseAPIToolcallModel,
@@ -1254,3 +1255,89 @@ def test_submission_enter_quits(model_factory):
     assert info["exit_status"] == "Submitted"
     assert info["submission"] == "completed\n"
     assert agent.n_calls == 1
+
+
+def test_chat_yaml_config():
+    """Test loading chat.yaml config defaults."""
+    config_path = Path("src/minisweagent/config/chat.yaml")
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    agent_cfg = config["agent"]
+    assert agent_cfg["chat_mode"] is True
+    assert agent_cfg["mode"] == "yolo"
+    assert agent_cfg["instance_template"] == "{{task}}"
+
+
+def test_chat_mode_multiturn_and_exit():
+    """Test chat_mode ignores empty Enter, handles follow-up turn, and exits on /exit or EOFError."""
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    with mock_prompts(["", "follow up question", "/exit"]):
+        agent = InteractiveAgent(
+            model=make_tc_model(
+                [
+                    ("Turn 1", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 't1'"}]),
+                    ("Turn 2", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 't2'"}]),
+                ]
+            ),
+            env=LocalEnvironment(),
+            **config,
+        )
+        info = agent.run("first question")
+    assert info["exit_status"] == "Submitted"
+    assert info["submission"] == "t2\n"
+    assert agent.n_calls == 2
+    assert any(get_text(m) == "follow up question" for m in agent.messages)
+
+    def raise_eof(*args, **kwargs):
+        raise EOFError
+
+    with mock_prompts(raise_eof):
+        agent_eof = InteractiveAgent(
+            model=make_tc_model(
+                [("Turn 1", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'eof'"}])]
+            ),
+            env=LocalEnvironment(),
+            **config,
+        )
+        info_eof = agent_eof.run("first question")
+    assert info_eof["exit_status"] == "Submitted"
+    assert info_eof["submission"] == "eof\n"
+
+
+def test_chat_mode_suppresses_system_user_prints_but_shows_format_error():
+    """Test chat_mode hides System/User prompts while still printing FormatError messages."""
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    format_err = FormatError(
+        {
+            "role": "user",
+            "content": "No tool calls found in the response.",
+            "extra": {"interrupt_type": "FormatError"},
+        }
+    )
+    class _FormatErrorOnceModel(DeterministicToolcallModel):
+        _raised = False
+
+        def query(self, messages, **kwargs):
+            if not self._raised:
+                self._raised = True
+                raise format_err
+            return super().query(messages, **kwargs)
+
+    model = _FormatErrorOnceModel(
+        outputs=make_tc_model(
+            [("Recovered", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'ok'"}])]
+        ).config.outputs
+    )
+    with mock_prompts(["/exit"]):
+        with patch("minisweagent.agents.interactive.console.print") as mock_print:
+            agent = InteractiveAgent(
+                model=model,
+                env=LocalEnvironment(),
+                **config,
+            )
+            info = agent.run("UNIQUE_INITIAL_PROMPT")
+    assert info["exit_status"] == "Submitted"
+    assert agent.n_calls == 2
+    printed = "\n".join(str(c) for c in mock_print.call_args_list)
+    assert "System:" not in printed
+    assert "UNIQUE_INITIAL_PROMPT" not in printed
+    assert "No tool calls found" in printed

@@ -28,6 +28,8 @@ class InteractiveAgentConfig(AgentConfig):
     """Never confirm actions that match these regular expressions."""
     confirm_exit: bool = True
     """If the agent wants to finish, do we ask for confirmation from user?"""
+    chat_mode: bool = False
+    """Hide system/prompt echoes and run a clean REPL loop when the agent finishes a turn."""
 
 
 class InteractiveAgent(DefaultAgent):
@@ -44,6 +46,11 @@ class InteractiveAgent(DefaultAgent):
         # Extend supermethod to print messages
         for msg in messages:
             role, content = msg.get("role") or msg.get("type", "unknown"), get_content_string(msg)
+            if self.config.chat_mode and (
+                role == "system"
+                or (role == "user" and msg.get("extra", {}).get("interrupt_type") in (None, "UserNewTask"))
+            ):
+                continue
             if role == "assistant":
                 console.print(
                     f"\n[red][bold]mini-swe-agent[/bold] (step [bold]{self.n_calls}[/bold], [bold]${self.cost:.2f}[/bold]):[/red]\n",
@@ -144,6 +151,22 @@ class InteractiveAgent(DefaultAgent):
     def _check_for_new_task_or_submit(self, e: Submitted) -> NoReturn:
         """Check if user wants to add a new task or submit."""
         if self.config.confirm_exit:
+            if self.config.chat_mode:
+                while True:
+                    try:
+                        user_input = self._prompt_and_handle_slash_commands("\n[bold yellow]>[/bold yellow] ").strip()
+                    except EOFError:
+                        raise e
+                    if not user_input:
+                        continue
+                    if user_input in {"/exit", "/quit"}:
+                        raise e
+                    if user_input == "/u":
+                        self._interrupt("Switched to human mode.")
+                    elif user_input in self._MODE_COMMANDS_MAPPING:
+                        continue
+                    else:
+                        self._interrupt(user_input, itype="UserNewTask")
             message = (
                 "[bold yellow]Agent wants to finish.[/bold yellow] "
                 "[bold green]Type new task[/bold green] or [bold]Enter[/bold] to quit "
@@ -190,13 +213,16 @@ class InteractiveAgent(DefaultAgent):
         if user_input == "/m":
             return self._prompt_and_handle_slash_commands(prompt, _multiline=True)
         if user_input == "/h":
-            console.print(
+            help_text = (
                 f"Current mode: [bold green]{self.config.mode}[/bold green]\n"
                 f"[bold green]/y[/bold green] to switch to [bold yellow]yolo[/bold yellow] mode (execute LM commands without confirmation)\n"
                 f"[bold green]/c[/bold green] to switch to [bold yellow]confirmation[/bold yellow] mode (ask for confirmation before executing LM commands)\n"
                 f"[bold green]/u[/bold green] to switch to [bold yellow]human[/bold yellow] mode (execute commands issued by the user)\n"
-                f"[bold green]/m[/bold green] to enter multiline comment",
+                f"[bold green]/m[/bold green] to enter multiline comment"
             )
+            if self.config.chat_mode:
+                help_text += "\n[bold green]/exit[/bold green] to quit"
+            console.print(help_text)
             return self._prompt_and_handle_slash_commands(prompt)
         if user_input in self._MODE_COMMANDS_MAPPING:
             if self.config.mode == self._MODE_COMMANDS_MAPPING[user_input]:
