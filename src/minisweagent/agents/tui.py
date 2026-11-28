@@ -2262,9 +2262,11 @@ class TuiAgent(DefaultAgent):
                     {
                         "role": "user",
                         "content": (
-                            f"You ran `{submit_cmd}` with an empty response text, "
-                            "so the user saw no answer. Write your complete final answer in the assistant "
-                            f"response text (not only in reasoning) AND run `{submit_cmd}` again."
+                            f"你刚才在正文为空的情况下调用了结束命令 `{submit_cmd}`，导致用户没有看到任何回答。"
+                            "请注意：执行结束命令后会立刻终止本轮并交还控制权，之后不会再有下一轮让你补写正文！"
+                            "请立即在本次回复的正文（content）中直接写出完整、可独立阅读的最终答复"
+                            "（不要只写“接下来我会说明……”之类的预告句，也不要只写在思考过程里），"
+                            f"并在同一条回复中再次调用结束命令 `{submit_cmd}`。"
                         ),
                         "extra": {"interrupt_type": "EmptySubmissionRetry"},
                     }

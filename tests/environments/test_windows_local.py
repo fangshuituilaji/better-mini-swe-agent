@@ -97,6 +97,8 @@ def test_chat_yaml_prompt_isolation_windows_vs_posix():
     )
     assert "powershell" in win_sys
     assert "Write-Output COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" in win_sys
+    assert "立刻终止" in win_sys
+    assert "不会再有下一轮" in win_sys
     assert "bash" not in win_sys.lower()
 
     win_err = Template(err_tmpl, undefined=StrictUndefined).render(
@@ -111,6 +113,8 @@ def test_chat_yaml_prompt_isolation_windows_vs_posix():
     )
     assert "bash" in mac_sys
     assert "sed -i ''" in mac_sys
+    assert "立刻终止" in mac_sys
+    assert "不会再有下一轮" in mac_sys
     assert "powershell" not in mac_sys.lower()
 
 
