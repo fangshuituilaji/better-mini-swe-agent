@@ -89,7 +89,9 @@ def main(
         },
     })
     config = recursive_merge(*configs)
-    if config.get("agent", {}).get("chat_mode"):
+    agent_cfg = config.get("agent", {})
+    is_tui = agent_cfg.get("agent_class") in ("tui", "minisweagent.agents.tui.TuiAgent")
+    if is_tui or agent_cfg.get("chat_mode"):
         import litellm
 
         litellm.suppress_debug_info = True
@@ -97,7 +99,9 @@ def main(
         console.print(f"Building agent config from specs: [bold green]{config_spec}[/bold green]")
 
     if (run_task := config.get("run", {}).get("task", UNSET)) is UNSET:
-        if config.get("agent", {}).get("chat_mode"):
+        if is_tui:
+            run_task = ""
+        elif agent_cfg.get("chat_mode"):
             console.print(
                 f"[dim]mini chat ({config.get('agent', {}).get('mode', 'yolo')}) · /h help · /m multiline · /exit quit[/dim]"
             )

@@ -1,4 +1,5 @@
 agent:
+  agent_class: tui
   system_template: |
     You are a helpful assistant that can interact with a computer.
     You can execute bash commands and edit files to fulfill the user's requests.

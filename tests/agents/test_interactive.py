@@ -1262,6 +1262,7 @@ def test_chat_yaml_config():
     config_path = Path("src/minisweagent/config/chat.yaml")
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     agent_cfg = config["agent"]
+    assert agent_cfg["agent_class"] == "tui"
     assert agent_cfg["chat_mode"] is True
     assert agent_cfg["mode"] == "yolo"
     assert agent_cfg["instance_template"] == "{{task}}"
@@ -1270,6 +1271,7 @@ def test_chat_yaml_config():
 def test_chat_mode_multiturn_and_exit():
     """Test chat_mode ignores empty Enter, handles follow-up turn, and exits on /exit or EOFError."""
     config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
     with mock_prompts(["", "follow up question", "/exit"]):
         agent = InteractiveAgent(
             model=make_tc_model(
@@ -1306,6 +1308,7 @@ def test_chat_mode_multiturn_and_exit():
 def test_chat_mode_clean_terminal_output():
     """Test chat_mode hides Rule, System/User/FormatError noise, XML tags, and empty Exit/not_executed."""
     config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
     format_err = FormatError(
         {
             "role": "user",

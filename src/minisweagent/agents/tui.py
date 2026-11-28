@@ -1,0 +1,578 @@
+"""Textual TUI agent providing a Claude Code-inspired interactive terminal UI."""
+
+from __future__ import annotations
+
+import os
+import queue
+import re
+import threading
+from pathlib import Path
+from typing import Any, Literal, NoReturn
+
+from textual import events
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.message import Message
+from textual.widgets import Button, Collapsible, Markdown, Static, TextArea
+
+from minisweagent.agents.default import AgentConfig, DefaultAgent
+from minisweagent.exceptions import Submitted, UserInterruption
+
+
+class TuiAgentConfig(AgentConfig):
+    """Configuration for the Textual TUI agent."""
+
+    mode: Literal["confirm", "yolo"] = "yolo"
+    """Whether to ask for confirmation before running commands."""
+    whitelist_actions: list[str] = []
+    """Never confirm actions matching these regular expressions."""
+    confirm_exit: bool = True
+    """Keep waiting for follow-up turns after the agent finishes a task."""
+    chat_mode: bool = True
+    """Enabled by default for TUI chat sessions."""
+
+
+def _extract_assistant_text(message: dict) -> str:
+    """Extract only assistant prose text, excluding tool call payloads."""
+    texts: list[str] = []
+    content = message.get("content")
+    if isinstance(content, str):
+        if content.strip():
+            texts.append(content.strip())
+    elif isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict) and (text := item.get("text")):
+                if isinstance(text, str) and text.strip():
+                    texts.append(text.strip())
+    if output := message.get("output"):
+        if isinstance(output, list):
+            for item in output:
+                if isinstance(item, dict) and item.get("type") == "message":
+                    for c in item.get("content", []):
+                        if isinstance(c, dict) and (text := c.get("text")):
+                            if isinstance(text, str) and text.strip():
+                                texts.append(text.strip())
+    return "\n\n".join(texts)
+
+
+class ChatInput(TextArea):
+    """Multi-line input box: Enter submits, Ctrl+J / Shift+Enter inserts newline."""
+
+    class Submitted(Message):
+        """Posted when the user presses Enter to submit."""
+
+        def __init__(self, text: str) -> None:
+            self.text = text
+            super().__init__()
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(
+            soft_wrap=True,
+            show_line_numbers=False,
+            placeholder="输入消息，Enter 发送 · Ctrl+J 换行 · /y 自动 · /c 确认 · /exit 退出",
+            **kwargs,
+        )
+
+    async def _on_key(self, event: events.Key) -> None:
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.Submitted(self.text))
+            return
+        if event.key in ("ctrl+j", "shift+enter"):
+            event.stop()
+            event.prevent_default()
+            self.insert("\n")
+            return
+        await super()._on_key(event)
+
+
+class ToolCallCard(Collapsible):
+    """Collapsible card displaying a bash command and its output with status color."""
+
+    def __init__(self, command: str, **kwargs: Any) -> None:
+        self.command_text = command
+        self.output_text = "(执行中...)"
+        self._cmd_widget = Static(f"$ {command}", markup=False, classes="tool-cmd")
+        self._out_widget = Static(self.output_text, markup=False, classes="tool-out")
+        super().__init__(
+            self._cmd_widget,
+            self._out_widget,
+            title="[yellow]●[/yellow] Bash · 执行中...",
+            collapsed=True,
+            collapsed_symbol="▶",
+            expanded_symbol="▼",
+            classes="tool-card running",
+            **kwargs,
+        )
+
+    def set_result(
+        self,
+        *,
+        returncode: int | None,
+        output: str,
+        exception_info: str = "",
+        submitted: bool = False,
+        rejected: bool = False,
+    ) -> None:
+        """Update card status color, title, and output body."""
+        self.remove_class("running", "success", "error")
+        clean_out = output.rstrip()
+        parts = [p for p in (exception_info, clean_out) if p]
+        body = "\n".join(parts) if parts else "(无输出)"
+        self.output_text = body
+        self._out_widget.update(body)
+
+        if rejected:
+            self.add_class("error")
+            self.title = "[red]●[/red] Bash · 已拒绝"
+        elif submitted:
+            self.add_class("success")
+            self.title = "[green]●[/green] Bash · 完成"
+        elif returncode == 0:
+            self.add_class("success")
+            self.title = "[green]●[/green] Bash · 成功"
+        else:
+            self.add_class("error")
+            suffix = f" (exit {returncode})" if returncode is not None else ""
+            self.title = f"[red]●[/red] Bash · 失败{suffix}"
+
+
+class MiniTuiApp(App[None]):
+    """Claude Code-inspired full-screen terminal UI for mini-swe-agent."""
+
+    CSS = """
+    Screen {
+        layout: vertical;
+        background: $surface;
+    }
+
+    #top-bar {
+        dock: top;
+        height: 1;
+        background: $panel;
+        color: $text-muted;
+        padding: 0 2;
+    }
+
+    #chat-scroll {
+        height: 1fr;
+        padding: 1 2;
+    }
+
+    .user-msg {
+        background: $panel;
+        border-left: thick $accent;
+        padding: 0 1;
+        margin: 1 0 0 0;
+        color: $text;
+    }
+
+    .assistant-msg {
+        margin: 1 0 0 0;
+        padding: 0 1;
+    }
+
+    .system-note {
+        color: $text-muted;
+        margin: 0 0 0 1;
+    }
+
+    .error-note {
+        color: $error;
+        margin: 1 0 0 1;
+    }
+
+    ToolCallCard.tool-card {
+        margin: 0 0 0 1;
+        padding: 0 1;
+        background: $panel 60%;
+        border-left: thick $warning;
+    }
+
+    ToolCallCard.tool-card.running {
+        border-left: thick $warning;
+    }
+
+    ToolCallCard.tool-card.success {
+        border-left: thick $success;
+    }
+
+    ToolCallCard.tool-card.error {
+        border-left: thick $error;
+    }
+
+    .tool-cmd {
+        color: $accent;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+
+    .tool-out {
+        color: $text-muted;
+    }
+
+    #status-line {
+        color: $warning;
+        margin: 1 0 0 1;
+        display: none;
+    }
+
+    #status-line.visible {
+        display: block;
+    }
+
+    #confirm-bar {
+        display: none;
+        background: $panel;
+        border-top: solid $warning;
+        padding: 1 2;
+        height: auto;
+    }
+
+    #confirm-bar.visible {
+        display: block;
+    }
+
+    #confirm-cmd {
+        color: $text;
+        margin-bottom: 1;
+    }
+
+    #confirm-actions {
+        height: auto;
+    }
+
+    #confirm-actions Button {
+        margin-right: 2;
+    }
+
+    #input-dock {
+        dock: bottom;
+        height: auto;
+        padding: 0 2 1 2;
+        background: $surface;
+    }
+
+    #chat-input {
+        height: 4;
+        border: round $accent;
+        background: $panel;
+    }
+
+    #hint-bar {
+        height: 1;
+        color: $text-muted;
+        padding: 0 1;
+    }
+    """
+
+    BINDINGS = [
+        Binding("ctrl+d", "quit_app", "退出", show=False),
+        Binding("ctrl+c", "interrupt_or_quit", "中断/退出", show=False),
+    ]
+
+    def __init__(
+        self,
+        agent: TuiAgent,
+        initial_task: str = "",
+        extra_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__()
+        self.agent = agent
+        self.initial_task = initial_task
+        self.extra_kwargs = extra_kwargs or {}
+        self._busy = False
+        self._awaiting_confirm = False
+        self._worker_thread: threading.Thread | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Static(self._format_top_bar(), id="top-bar", markup=False)
+        with VerticalScroll(id="chat-scroll"):
+            yield Static("", id="status-line")
+        with Vertical(id="confirm-bar"):
+            yield Static("", id="confirm-cmd", markup=False)
+            with Horizontal(id="confirm-actions"):
+                yield Button("执行 (Enter)", id="confirm-yes", variant="success")
+                yield Button("拒绝 (Esc)", id="confirm-no", variant="error")
+        with Vertical(id="input-dock"):
+            yield ChatInput(id="chat-input")
+            yield Static(
+                "Enter 发送 · Ctrl+J 换行 · 点击工具卡片展开/收起 · /y 自动 · /c 确认 · /exit 退出",
+                id="hint-bar",
+                markup=False,
+            )
+
+    def _format_top_bar(self) -> str:
+        model_name = getattr(getattr(self.agent.model, "config", None), "model_name", "") or "model"
+        cwd = os.getcwd()
+        home = str(Path.home())
+        if cwd.startswith(home):
+            cwd = "~" + cwd[len(home) :]
+        return f"mini-swe-agent · {model_name} · {cwd} · {self.agent.config.mode} · ${self.agent.cost:.2f}"
+
+    def refresh_top_bar(self) -> None:
+        self.query_one("#top-bar", Static).update(self._format_top_bar())
+
+    def on_mount(self) -> None:
+        self.query_one("#chat-input", ChatInput).focus()
+        self._worker_thread = threading.Thread(
+            target=self.agent._run_loop,
+            args=(self.initial_task,),
+            kwargs=self.extra_kwargs,
+            daemon=True,
+        )
+        self._worker_thread.start()
+
+    def on_unmount(self) -> None:
+        self.agent._input_queue.put(None)
+        self.agent._confirm_queue.put((False, "用户已退出"))
+
+    def _mount_before_status(self, widget: Any) -> None:
+        scroll = self.query_one("#chat-scroll", VerticalScroll)
+        status = self.query_one("#status-line", Static)
+        scroll.mount(widget, before=status)
+        scroll.scroll_end(animate=False)
+
+    def add_user_message(self, text: str) -> None:
+        self._mount_before_status(Static(f"> {text}", markup=False, classes="user-msg"))
+
+    def add_assistant_message(self, text: str) -> None:
+        self._mount_before_status(Markdown(text, classes="assistant-msg"))
+
+    def add_system_note(self, text: str, *, error: bool = False) -> None:
+        cls = "error-note" if error else "system-note"
+        self._mount_before_status(Static(text, markup=False, classes=cls))
+
+    def add_tool_card(self, command: str) -> ToolCallCard:
+        card = ToolCallCard(command)
+        self._mount_before_status(card)
+        return card
+
+    def update_tool_card(self, card: ToolCallCard, **kwargs: Any) -> None:
+        card.set_result(**kwargs)
+        self.query_one("#chat-scroll", VerticalScroll).scroll_end(animate=False)
+
+    def set_busy(self, busy: bool, label: str = "思考中...") -> None:
+        self._busy = busy
+        status = self.query_one("#status-line", Static)
+        if busy:
+            status.update(f"⏳ {label}")
+            status.add_class("visible")
+        else:
+            status.remove_class("visible")
+        self.refresh_top_bar()
+        self.query_one("#chat-scroll", VerticalScroll).scroll_end(animate=False)
+
+    def show_confirm(self, command: str) -> None:
+        self._awaiting_confirm = True
+        self.query_one("#confirm-cmd", Static).update(f"确认执行命令: $ {command}")
+        self.query_one("#confirm-bar", Vertical).add_class("visible")
+        self.query_one("#confirm-yes", Button).focus()
+
+    def _resolve_confirm(self, approved: bool, reason: str = "") -> None:
+        if not self._awaiting_confirm:
+            return
+        self._awaiting_confirm = False
+        self.query_one("#confirm-bar", Vertical).remove_class("visible")
+        self.agent._confirm_queue.put((approved, reason))
+        self.query_one("#chat-input", ChatInput).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "confirm-yes":
+            self._resolve_confirm(True)
+        elif event.button.id == "confirm-no":
+            self._resolve_confirm(False, "用户拒绝执行该命令")
+
+    def on_key(self, event: events.Key) -> None:
+        if self._awaiting_confirm:
+            if event.key in ("enter", "y"):
+                event.stop()
+                event.prevent_default()
+                self._resolve_confirm(True)
+            elif event.key in ("escape", "n"):
+                event.stop()
+                event.prevent_default()
+                self._resolve_confirm(False, "用户拒绝执行该命令")
+
+    def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
+        text = event.text.strip()
+        chat_input = self.query_one("#chat-input", ChatInput)
+        if not text:
+            return
+        if text in {"/exit", "/quit"}:
+            chat_input.clear()
+            self.action_quit_app()
+            return
+        if text == "/y":
+            chat_input.clear()
+            self.agent.config.mode = "yolo"
+            self.refresh_top_bar()
+            self.add_system_note("已切换为 yolo 模式（自动执行命令）")
+            if self._awaiting_confirm:
+                self._resolve_confirm(True)
+            return
+        if text == "/c":
+            chat_input.clear()
+            self.agent.config.mode = "confirm"
+            self.refresh_top_bar()
+            self.add_system_note("已切换为 confirm 模式（执行前确认）")
+            return
+        if text == "/h":
+            chat_input.clear()
+            self.add_system_note(
+                "可用命令：/y 自动模式 · /c 确认模式 · /exit 退出 · Ctrl+J 换行 · 点击工具卡片展开/收起"
+            )
+            return
+        if self._busy:
+            self.add_system_note("Agent 正在处理中，请稍候...")
+            return
+
+        chat_input.clear()
+        self.add_user_message(text)
+        self.set_busy(True, "思考中...")
+        self.agent._input_queue.put(text)
+
+    def action_quit_app(self) -> None:
+        self.agent._input_queue.put(None)
+        self.agent._confirm_queue.put((False, "用户已退出"))
+        self.exit()
+
+    def action_interrupt_or_quit(self) -> None:
+        if self._awaiting_confirm:
+            self._resolve_confirm(False, "用户中断执行")
+            return
+        self.action_quit_app()
+
+
+class TuiAgent(DefaultAgent):
+    """DefaultAgent subclass driving a Textual TUI instead of plain stdout."""
+
+    def __init__(self, *args: Any, config_class: type = TuiAgentConfig, **kwargs: Any) -> None:
+        super().__init__(*args, config_class=config_class, **kwargs)
+        self._app: MiniTuiApp | None = None
+        self._input_queue: queue.Queue[str | None] = queue.Queue()
+        self._confirm_queue: queue.Queue[tuple[bool, str]] = queue.Queue()
+
+    def _call_ui(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        if self._app is None:
+            return None
+        return self._app.call_from_thread(fn, *args, **kwargs)
+
+    def run(self, task: str = "", **kwargs: Any) -> dict:
+        self._app = MiniTuiApp(agent=self, initial_task=task, extra_kwargs=kwargs)
+        self._app.run()
+        if self.messages:
+            return self.messages[-1].get("extra", {})
+        return {"exit_status": "UserExit", "submission": ""}
+
+    def _run_loop(self, initial_task: str = "", **kwargs: Any) -> None:
+        try:
+            first_task = initial_task.strip()
+            if first_task:
+                self._call_ui(self._app.add_user_message, first_task)
+                self._call_ui(self._app.set_busy, True, "思考中...")
+            else:
+                maybe_task = self._input_queue.get()
+                if maybe_task is None:
+                    return
+                first_task = maybe_task
+            super().run(first_task, **kwargs)
+        except Exception as e:
+            if self._app is not None:
+                try:
+                    self._call_ui(self._app.add_system_note, f"运行出错: {e}", error=True)
+                    self._call_ui(self._app.set_busy, False)
+                except Exception:
+                    pass
+            return
+        if self._app is not None:
+            try:
+                self._call_ui(self._app.exit)
+            except Exception:
+                pass
+
+    def query(self) -> dict:
+        if self._app is not None:
+            self._call_ui(self._app.set_busy, True, "思考中...")
+        msg = super().query()
+        if self._app is not None:
+            self._call_ui(self._app.refresh_top_bar)
+        return msg
+
+    def add_messages(self, *messages: dict) -> list[dict]:
+        for msg in messages:
+            if msg.get("role") == "assistant" and self._app is not None:
+                if text := _extract_assistant_text(msg):
+                    self._call_ui(self._app.add_assistant_message, text)
+        return super().add_messages(*messages)
+
+    def _should_ask_confirmation(self, command: str) -> bool:
+        return self.config.mode == "confirm" and not any(re.match(r, command) for r in self.config.whitelist_actions)
+
+    def execute_actions(self, message: dict) -> list[dict]:
+        actions = message.get("extra", {}).get("actions", [])
+        outputs: list[dict] = []
+        last_card: ToolCallCard | None = None
+        try:
+            for action in actions:
+                cmd = action.get("command", "")
+                last_card = self._call_ui(self._app.add_tool_card, cmd)
+                if self._should_ask_confirmation(cmd):
+                    self._call_ui(self._app.show_confirm, cmd)
+                    approved, reason = self._confirm_queue.get()
+                    if not approved:
+                        self._call_ui(
+                            self._app.update_tool_card,
+                            last_card,
+                            returncode=-1,
+                            output=reason or "用户拒绝执行该命令",
+                            rejected=True,
+                        )
+                        raise UserInterruption(
+                            {
+                                "role": "user",
+                                "content": f"Commands not executed. {reason or 'The user rejected your commands.'}",
+                                "extra": {"interrupt_type": "UserRejection"},
+                            }
+                        )
+                self._call_ui(self._app.set_busy, True, "执行命令中...")
+                out = self.env.execute(action)
+                outputs.append(out)
+                self._call_ui(
+                    self._app.update_tool_card,
+                    last_card,
+                    returncode=out.get("returncode"),
+                    output=out.get("output", ""),
+                    exception_info=out.get("exception_info", ""),
+                )
+        except Submitted as e:
+            if last_card is not None:
+                self._call_ui(
+                    self._app.update_tool_card,
+                    last_card,
+                    returncode=0,
+                    output=e.messages[0].get("content", ""),
+                    submitted=True,
+                )
+            self._wait_for_next_turn_or_submit(e)
+        finally:
+            result = super().add_messages(
+                *self.model.format_observation_messages(message, outputs, self.get_template_vars())
+            )
+        return result
+
+    def _wait_for_next_turn_or_submit(self, e: Submitted) -> NoReturn:
+        if self.config.confirm_exit:
+            self._call_ui(self._app.set_busy, False)
+            next_input = self._input_queue.get()
+            if next_input is not None:
+                raise UserInterruption(
+                    {
+                        "role": "user",
+                        "content": next_input,
+                        "extra": {"interrupt_type": "UserNewTask"},
+                    }
+                )
+        raise e
