@@ -121,3 +121,45 @@ def test_prompt_user_is_lazy_and_mini_version_runs_without_tty(monkeypatch):
     )
     assert res.returncode == 0
     assert f"better-mini-swe-agent {__version__}" in res.stdout
+
+
+def test_provider_cli_magpie_discovery_and_use(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import patch
+
+    settings_path = tmp_path / "settings.json"
+    magpie_dir = tmp_path / "magpie"
+    magpie_dir.mkdir()
+    (magpie_dir / "gateway.json").write_text(json.dumps({"addr": "127.0.0.1:3488"}), encoding="utf-8")
+    (magpie_dir / "providers.json").write_text(
+        json.dumps(
+            {
+                "providers": [
+                    {
+                        "id": "deepseek",
+                        "name": "DeepSeek",
+                        "key": "sk-cli-magpie",
+                        "keyProtocol": "chat",
+                        "chat": "https://api.deepseek.com/v1",
+                        "models": ["deepseek-flash"],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+    monkeypatch.setenv("MAGPIE_CONFIG_DIR", str(magpie_dir))
+    runner = CliRunner()
+
+    with patch("minisweagent.config.magpie.urllib.request.urlopen", side_effect=OSError("offline")):
+        res_magpie = runner.invoke(provider_app, ["magpie"])
+        assert res_magpie.exit_code == 0
+        assert "127.0.0.1:3488" in res_magpie.stdout
+        assert "deepseek/deepseek-flash" in res_magpie.stdout
+        assert "magpie:deepseek" in res_magpie.stdout
+
+        res_use = runner.invoke(provider_app, ["use", "magpie:deepseek", "-m", "deepseek-flash"])
+        assert res_use.exit_code == 0
+        assert load_settings().active_provider == "magpie:deepseek"
+        assert load_settings().providers["magpie:deepseek"].api_key == ""

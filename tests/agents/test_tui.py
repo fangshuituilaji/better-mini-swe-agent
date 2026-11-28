@@ -983,3 +983,82 @@ def test_tui_ctrl_c_and_escape_interrupt_from_focused_chat_input(tmp_path):
             await pilot.pause()
 
     asyncio.run(scenario())
+
+
+def test_tui_models_command_and_provider_modal_magpie_select(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import patch
+
+    from textual.widgets import Input, Select
+
+    from minisweagent.agents.tui import ProviderModal
+    from minisweagent.environments.local import LocalEnvironment
+
+    settings_path = tmp_path / "settings.json"
+    magpie_dir = tmp_path / "magpie"
+    magpie_dir.mkdir()
+    (magpie_dir / "gateway.json").write_text(json.dumps({"addr": "127.0.0.1:3477"}), encoding="utf-8")
+    (magpie_dir / "providers.json").write_text(
+        json.dumps(
+            {
+                "providers": [
+                    {
+                        "id": "deepseek",
+                        "name": "DeepSeek",
+                        "key": "sk-tui-magpie",
+                        "keyProtocol": "chat",
+                        "chat": "https://api.deepseek.com/v1",
+                        "models": ["deepseek-flash", "deepseek-v4-pro"],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+    monkeypatch.setenv("MAGPIE_CONFIG_DIR", str(magpie_dir))
+
+    with patch("minisweagent.config.magpie.urllib.request.urlopen", side_effect=OSError("offline")):
+        agent = TuiAgent(
+            model=LazyModel({}, loader=lambda cfg: _DummyModel(cfg)),
+            env=LocalEnvironment(cwd=str(tmp_path)),
+            system_template="sys",
+            instance_template="{{task}}",
+            mode="yolo",
+            confirm_exit=True,
+            cost_limit=0.0,
+            step_limit=0,
+        )
+        assert getattr(agent.model, "_unconfigured", False) is False
+
+        app = MiniTuiApp(agent=agent)
+        agent._app = app
+
+        async def scenario():
+            async with app.run_test(size=(120, 40)) as pilot:
+                chat_input = app.query_one("#chat-input", ChatInput)
+                chat_input.insert("/models")
+                await pilot.press("enter")
+                await pilot.pause()
+                notes = [str(w.render()) for w in app.query(".system-note")]
+                assert any("deepseek/deepseek-flash" in n for n in notes)
+
+                chat_input.insert("/provider")
+                await pilot.press("enter")
+                await pilot.pause()
+                assert isinstance(app.screen, ProviderModal)
+                app.screen._load_selection("magpie:deepseek")
+                await pilot.pause()
+                sel = app.screen.query_one("#prov-model-select", Select)
+                assert sel.display is True
+                sel.value = "deepseek-v4-pro"
+                await pilot.pause()
+                assert app.screen.query_one("#prov-model", Input).value == "deepseek-v4-pro"
+                await pilot.press("escape")
+                await pilot.pause()
+
+                chat_input.insert("/exit")
+                await pilot.press("enter")
+                await pilot.pause()
+
+        asyncio.run(scenario())

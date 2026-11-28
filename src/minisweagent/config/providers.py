@@ -29,6 +29,7 @@ class ProviderConfig(BaseModel):
     model: str = ""
     models: list[str] = Field(default_factory=list)
     context_window: int = 0
+    model_context_windows: dict[str, int] = Field(default_factory=dict)
     extra_headers: dict[str, str] = Field(default_factory=dict)
 
 
@@ -184,14 +185,56 @@ def save_settings(settings: SettingsFile, path: Path | None = None) -> Path:
     return target
 
 
-def list_all_providers(settings: SettingsFile | None = None) -> dict[str, tuple[ProviderConfig, bool]]:
+def _discover_magpie_providers(*, probe_gateway: bool = True) -> dict[str, ProviderConfig]:
+    from minisweagent.config.magpie import build_magpie_gateway_provider, discover_magpie
+
+    discovery = discover_magpie(probe_gateway=probe_gateway)
+    if discovery is None:
+        return {}
+    return {"magpie": build_magpie_gateway_provider(discovery), **discovery.direct_providers}
+
+
+def _merge_magpie_live(saved_cfg: ProviderConfig, live_cfg: ProviderConfig) -> ProviderConfig:
+    merged = saved_cfg.model_copy(deep=True)
+    if not merged.base_url.strip():
+        merged.base_url = live_cfg.base_url
+    if not merged.api_key.strip():
+        merged.api_key = live_cfg.api_key
+    if not merged.api_key_env.strip():
+        merged.api_key_env = live_cfg.api_key_env
+    combined_models: list[str] = []
+    for m in [merged.model, *merged.models, *live_cfg.models]:
+        if m and m not in combined_models:
+            combined_models.append(m)
+    merged.models = combined_models
+    merged.model_context_windows = {**live_cfg.model_context_windows, **merged.model_context_windows}
+    if not merged.model and combined_models:
+        merged.model = combined_models[0]
+    if ctx := merged.model_context_windows.get(merged.model):
+        merged.context_window = ctx
+    elif not merged.context_window:
+        merged.context_window = live_cfg.context_window
+    return merged
+
+
+def list_all_providers(
+    settings: SettingsFile | None = None,
+    *,
+    probe_magpie: bool = True,
+) -> dict[str, tuple[ProviderConfig, bool]]:
     """Return merged {provider_id: (ProviderConfig, is_saved_in_settings)}."""
     loaded = settings or load_settings()
     merged: dict[str, tuple[ProviderConfig, bool]] = {
         pid: (preset.model_copy(deep=True), False) for pid, preset in BUILTIN_PROVIDER_PRESETS.items()
     }
+    magpie_map = _discover_magpie_providers(probe_gateway=probe_magpie)
+    for pid, mcfg in magpie_map.items():
+        merged[pid] = (mcfg.model_copy(deep=True), False)
     for pid, cfg in loaded.providers.items():
-        merged[pid] = (cfg.model_copy(deep=True), True)
+        if pid in magpie_map:
+            merged[pid] = (_merge_magpie_live(cfg, magpie_map[pid]), True)
+        else:
+            merged[pid] = (cfg.model_copy(deep=True), True)
     return merged
 
 
@@ -301,31 +344,45 @@ def build_model_config_from_provider(
 
     if provider.base_url.strip() and "cost_tracking" not in cfg and "MSWEA_COST_TRACKING" not in os.environ:
         cfg["cost_tracking"] = "ignore_errors"
-    if provider.context_window > 0 and "context_window" not in cfg:
-        cfg["context_window"] = provider.context_window
+    selected_model = (model_override or provider.model).strip()
+    ctx = provider.model_context_windows.get(selected_model) or provider.context_window
+    if ctx > 0 and "context_window" not in cfg:
+        cfg["context_window"] = ctx
     return cfg
 
 
 def get_active_provider(
     settings_path: Path | None = None,
     provider_id: str | None = None,
+    *,
+    probe_magpie: bool = True,
 ) -> tuple[str, ProviderConfig] | None:
-    """Look up the requested or active provider from settings.json and built-in presets."""
+    """Look up the requested or active provider from settings.json, Magpie, and built-in presets."""
     settings = load_settings(settings_path)
     target_id = (provider_id or settings.active_provider).strip()
+    magpie_map = _discover_magpie_providers(probe_gateway=probe_magpie)
     if not target_id:
+        if "magpie" in magpie_map:
+            return "magpie", magpie_map["magpie"].model_copy(deep=True)
         return None
     if target_id in settings.providers:
-        return target_id, settings.providers[target_id]
+        cfg = settings.providers[target_id]
+        if target_id in magpie_map:
+            return target_id, _merge_magpie_live(cfg, magpie_map[target_id])
+        return target_id, cfg.model_copy(deep=True)
+    if target_id in magpie_map:
+        return target_id, magpie_map[target_id].model_copy(deep=True)
     if target_id in BUILTIN_PROVIDER_PRESETS:
         return target_id, BUILTIN_PROVIDER_PRESETS[target_id].model_copy(deep=True)
     return None
 
 
 def has_configured_provider(settings_path: Path | None = None) -> bool:
-    """Return True if settings.json has an active provider or any saved provider."""
+    """Return True if settings.json has an active/saved provider or Magpie config is discovered."""
     settings = load_settings(settings_path)
-    return bool(settings.active_provider.strip() or settings.providers)
+    if settings.active_provider.strip() or settings.providers:
+        return True
+    return bool(_discover_magpie_providers(probe_gateway=False))
 
 
 def set_active_provider(
@@ -334,21 +391,31 @@ def set_active_provider(
     model: str | None = None,
     settings_path: Path | None = None,
 ) -> SettingsFile:
-    """Activate a provider (materializing from preset if needed) and save settings.json."""
+    """Activate a provider (materializing from Magpie or preset if needed) and save settings.json."""
     settings = load_settings(settings_path)
     if provider_id in settings.providers:
         cfg = settings.providers[provider_id]
-    elif provider_id in BUILTIN_PROVIDER_PRESETS:
-        cfg = BUILTIN_PROVIDER_PRESETS[provider_id].model_copy(deep=True)
-        settings.providers[provider_id] = cfg
     else:
-        raise ValueError(f"Unknown provider '{provider_id}'.")
+        magpie_map = _discover_magpie_providers(probe_gateway=True)
+        if provider_id in magpie_map:
+            cfg = magpie_map[provider_id].model_copy(deep=True)
+            # Never duplicate plaintext upstream API keys from Magpie's providers.json into settings.json.
+            if provider_id.startswith("magpie:"):
+                cfg.api_key = ""
+            settings.providers[provider_id] = cfg
+        elif provider_id in BUILTIN_PROVIDER_PRESETS:
+            cfg = BUILTIN_PROVIDER_PRESETS[provider_id].model_copy(deep=True)
+            settings.providers[provider_id] = cfg
+        else:
+            raise ValueError(f"Unknown provider '{provider_id}'.")
 
     if model is not None and model.strip():
         clean_model = model.strip()
         cfg.model = clean_model
         if clean_model not in cfg.models:
             cfg.models.insert(0, clean_model)
+    if ctx := cfg.model_context_windows.get(cfg.model):
+        cfg.context_window = ctx
 
     settings.active_provider = provider_id
     save_settings(settings, settings_path)

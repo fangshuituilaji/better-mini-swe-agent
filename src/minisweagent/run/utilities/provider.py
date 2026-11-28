@@ -11,6 +11,7 @@ from minisweagent.config.providers import (
     BUILTIN_PROVIDER_PRESETS,
     ProtocolType,
     ProviderConfig,
+    get_active_provider,
     get_settings_path,
     list_all_providers,
     load_settings,
@@ -37,7 +38,9 @@ def _prompt(message: str, default: str = "") -> str:
     return _pt_prompt(message, default=default)
 
 
-def _key_status(cfg: ProviderConfig) -> str:
+def _key_status(pid: str, cfg: ProviderConfig) -> str:
+    if pid.startswith("magpie:") and not cfg.api_key.strip():
+        return "[cyan]Magpie 实时读取[/cyan]"
     if cfg.api_key.strip():
         return "[green]已配置[/green]"
     if resolve_api_key(cfg):
@@ -49,7 +52,7 @@ def _key_status(cfg: ProviderConfig) -> str:
 
 @app.command("list")
 def list_providers() -> None:
-    """List built-in presets, local gateways, and custom providers."""
+    """List built-in presets, Magpie local/direct providers, and custom providers."""
     settings = load_settings()
     merged = list_all_providers(settings)
     table = Table(title=f"Providers ({get_settings_path()})")
@@ -63,7 +66,12 @@ def list_providers() -> None:
 
     for pid, (cfg, saved) in merged.items():
         marker = "[bold green]●[/bold green]" if pid == settings.active_provider else ""
-        source_tag = "" if saved else " [dim](预设)[/dim]"
+        if saved:
+            source_tag = ""
+        elif pid == "magpie" or pid.startswith("magpie:"):
+            source_tag = " [cyan](Magpie)[/cyan]"
+        else:
+            source_tag = " [dim](预设)[/dim]"
         table.add_row(
             marker,
             pid,
@@ -71,7 +79,7 @@ def list_providers() -> None:
             cfg.protocol,
             cfg.model or "-",
             cfg.base_url or "[dim]默认[/dim]",
-            _key_status(cfg),
+            _key_status(pid, cfg),
         )
     console.print(table)
 
@@ -81,13 +89,14 @@ def use_provider(
     provider_id: str = typer.Argument(..., help="Provider ID to activate"),
     model: str | None = typer.Option(None, "-m", "--model", help="Optional default model override"),
 ) -> None:
-    """Activate a preset or saved provider as the default."""
+    """Activate a preset, Magpie, or saved provider as the default."""
     try:
         settings = set_active_provider(provider_id, model=model)
     except ValueError as e:
         console.print(f"[bold red]{e}[/bold red]")
         raise typer.Exit(code=1) from e
-    cfg = settings.providers[provider_id]
+    resolved = get_active_provider(provider_id=provider_id)
+    cfg = resolved[1] if resolved else settings.providers[provider_id]
     console.print(f"已切换默认供应商: [bold green]{provider_id}[/bold green] ({cfg.name}) · 模型: [cyan]{cfg.model}[/cyan]")
 
 
@@ -164,6 +173,43 @@ def delete_provider(provider_id: str = typer.Argument(..., help="Saved provider 
 def show_path() -> None:
     """Print the settings.json path."""
     typer.echo(str(get_settings_path()))
+
+
+@app.command("magpie")
+def show_magpie() -> None:
+    """Inspect auto-discovered Magpie config, gateway status, and available models."""
+    from minisweagent.config.magpie import discover_magpie
+
+    discovery = discover_magpie(probe_gateway=True)
+    if discovery is None:
+        console.print("[yellow]未检测到本机 Magpie 配置目录（可通过 MAGPIE_CONFIG_DIR 指定）。[/yellow]")
+        return
+
+    status = "[bold green]在线[/bold green]" if discovery.gateway_online else "[yellow]离线（使用配置文件模型清单）[/yellow]"
+    console.print(f"Magpie 配置目录: [cyan]{discovery.config_dir}[/cyan]")
+    console.print(f"本地网关地址: [cyan]{discovery.gateway_base_url}[/cyan] · 状态: {status}")
+
+    if discovery.gateway_models:
+        table = Table(title="Magpie 网关模型 (provider: magpie)")
+        table.add_column("Model ID", style="bold cyan")
+        table.add_column("Display Name")
+        table.add_column("Context Window", justify="right")
+        for m in discovery.gateway_models:
+            ctx = f"{m.context_window:,}" if m.context_window > 0 else "-"
+            table.add_row(m.id, m.display_name or "-", ctx)
+        console.print(table)
+
+    if discovery.direct_providers:
+        direct_table = Table(title="Magpie 直连供应商 (无需启动网关)")
+        direct_table.add_column("Provider ID", style="bold green")
+        direct_table.add_column("Protocol")
+        direct_table.add_column("Base URL")
+        direct_table.add_column("Default Model")
+        for pid, cfg in discovery.direct_providers.items():
+            direct_table.add_row(pid, cfg.protocol, cfg.base_url, cfg.model or "-")
+        console.print(direct_table)
+
+    console.print("切换示例: [dim]mini-extra provider use magpie -m <Model ID>[/dim]")
 
 
 if __name__ == "__main__":

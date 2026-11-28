@@ -354,12 +354,18 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
         self._providers = list_all_providers(settings)
         self._selected_id = self._active_id if self._active_id in self._providers else next(iter(self._providers), "__custom__")
         self._selected_api_key_env = ""
+        self._syncing_model_select = False
 
     def compose(self) -> ComposeResult:
         options: list[Option] = []
         for pid, (cfg, saved) in self._providers.items():
             mark = "● " if pid == self._active_id else "  "
-            tag = "" if saved else " (预设)"
+            if saved:
+                tag = ""
+            elif pid == "magpie" or pid.startswith("magpie:"):
+                tag = " (Magpie)"
+            else:
+                tag = " (预设)"
             options.append(Option(f"{mark}{pid} · {cfg.name}{tag}", id=pid))
         options.append(Option("＋ 添加自定义供应商", id="__custom__"))
 
@@ -389,6 +395,8 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
                     yield Input(id="prov-base-url", placeholder="https://api.example.com/v1")
                     yield Static("API Key（支持 ${ENV_VAR}）", classes="field-label")
                     yield Input(id="prov-api-key", password=True, placeholder="sk-... 或 ${API_KEY}")
+                    yield Static("快速选择可用模型（含 Magpie）", classes="field-label", id="prov-model-select-label")
+                    yield Select([], allow_blank=True, id="prov-model-select")
                     yield Static("默认模型 ID", classes="field-label")
                     yield Input(id="prov-model", placeholder="例如 deepseek-chat")
                     yield Static("", id="prov-error")
@@ -412,6 +420,8 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
         proto_select = self.query_one("#prov-protocol", Select)
         url_input = self.query_one("#prov-base-url", Input)
         key_input = self.query_one("#prov-api-key", Input)
+        model_select_label = self.query_one("#prov-model-select-label", Static)
+        model_select = self.query_one("#prov-model-select", Select)
         model_input = self.query_one("#prov-model", Input)
         del_btn = self.query_one("#provider-delete", Button)
         self.query_one("#prov-error", Static).update("")
@@ -425,6 +435,13 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
             url_input.value = ""
             key_input.value = ""
             key_input.placeholder = "sk-... 或 ${API_KEY}"
+            self._syncing_model_select = True
+            try:
+                model_select.set_options([])
+                model_select.display = False
+                model_select_label.display = False
+            finally:
+                self._syncing_model_select = False
             model_input.value = ""
             del_btn.disabled = True
             return
@@ -436,10 +453,37 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
         name_input.value = cfg.name
         proto_select.value = cfg.protocol
         url_input.value = cfg.base_url
-        key_input.value = cfg.api_key
-        key_input.placeholder = f"留空则读取 ${cfg.api_key_env}" if cfg.api_key_env else "sk-... 或 ${API_KEY}"
+        if pid.startswith("magpie:") and (not saved or not cfg.api_key):
+            key_input.value = ""
+            key_input.placeholder = "自动从 Magpie 配置实时读取（留空即可）"
+        else:
+            key_input.value = cfg.api_key
+            key_input.placeholder = f"留空则读取 ${cfg.api_key_env}" if cfg.api_key_env else "sk-... 或 ${API_KEY}"
+        self._syncing_model_select = True
+        try:
+            if cfg.models:
+                opts = [
+                    (f"{m} ({cfg.model_context_windows[m] // 1000}k)" if cfg.model_context_windows.get(m) else m, m)
+                    for m in cfg.models
+                ]
+                model_select.set_options(opts)
+                model_select.value = cfg.model if cfg.model in cfg.models else Select.BLANK
+                model_select.display = True
+                model_select_label.display = True
+            else:
+                model_select.set_options([])
+                model_select.display = False
+                model_select_label.display = False
+        finally:
+            self._syncing_model_select = False
         model_input.value = cfg.model
         del_btn.disabled = not saved
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if self._syncing_model_select or event.select.id != "prov-model-select":
+            return
+        if event.value is not Select.BLANK and isinstance(event.value, str):
+            self.query_one("#prov-model", Input).value = event.value
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         if event.option.id:
@@ -1246,8 +1290,28 @@ class MiniTuiApp(App[None]):
         if text == "/h":
             chat_input.clear()
             self.add_system_note(
-                "可用命令：/provider (或 /p) 模型供应商 · /tools 工具API · /model <名称> 切换模型 · /compact 压缩上下文 · /new 新会话 · /stop 停止(或 Esc) · /y 自动 · /c 确认 · /exit 退出 · 执行中发消息可直接插话"
+                "可用命令：/provider (或 /p) 模型供应商 · /models 查看模型 · /model <名称> 切换模型 · /tools 工具API · /compact 压缩上下文 · /new 新会话 · /stop 停止(或 Esc) · /y 自动 · /c 确认 · /exit 退出 · 执行中发消息可直接插话"
             )
+            return
+        if text == "/models":
+            chat_input.clear()
+            from minisweagent.config.providers import get_active_provider
+
+            resolved = get_active_provider()
+            if resolved is None:
+                self.add_system_note("当前未配置供应商，请先输入 /provider 选择或配置。")
+                return
+            pid, pcfg = resolved
+            if not pcfg.models:
+                self.add_system_note(f"当前供应商 {pid} ({pcfg.name}) 暂无预设模型列表，当前模型: {pcfg.model or '-'}")
+                return
+            lines = [f"当前供应商 {pid} ({pcfg.name}) 可用模型（输入 /model <ID> 切换）："]
+            for m in pcfg.models:
+                mark = "● " if m == pcfg.model else "  "
+                ctx = pcfg.model_context_windows.get(m, 0)
+                ctx_str = f" · {ctx // 1000}k" if ctx > 0 else ""
+                lines.append(f"{mark}{m}{ctx_str}")
+            self.add_system_note("\n".join(lines))
             return
         if text == "/stop":
             chat_input.clear()
@@ -1593,10 +1657,11 @@ class TuiAgent(DefaultAgent):
 
     def switch_provider(self, provider_id: str, *, model: str | None = None) -> str:
         """Persist active provider and hot-swap self.model for subsequent turns."""
-        from minisweagent.config.providers import build_model_config_from_provider, set_active_provider
+        from minisweagent.config.providers import build_model_config_from_provider, get_active_provider, set_active_provider
 
         settings = set_active_provider(provider_id, model=model)
-        pcfg = settings.providers[provider_id]
+        resolved = get_active_provider(provider_id=provider_id)
+        pcfg = resolved[1] if resolved else settings.providers[provider_id]
         new_cfg = build_model_config_from_provider(
             provider_id,
             pcfg,
