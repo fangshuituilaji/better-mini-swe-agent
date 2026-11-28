@@ -2993,6 +2993,16 @@ See the <a href="../../advanced/global_configuration/">global configuration guid
 <span class="w">    </span><span class="sd">"""Request timeout in seconds for completion/streaming calls."""</span>
     <span class="n">context_window</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span>
 <span class="w">    </span><span class="sd">"""Optional context window override (tokens) for compaction and TUI usage display."""</span>
+    <span class="n">reasoning_effort</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"high"</span>
+<span class="w">    </span><span class="sd">"""Thinking/reasoning effort level: off | low | medium | high | max (defaults to high)."""</span>
+
+
+<span class="n">_ANTHROPIC_THINKING_BUDGETS</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="s2">"low"</span><span class="p">:</span> <span class="mi">1024</span><span class="p">,</span>
+    <span class="s2">"medium"</span><span class="p">:</span> <span class="mi">2048</span><span class="p">,</span>
+    <span class="s2">"high"</span><span class="p">:</span> <span class="mi">4096</span><span class="p">,</span>
+    <span class="s2">"max"</span><span class="p">:</span> <span class="mi">16384</span><span class="p">,</span>
+<span class="p">}</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">LitellmModel</span><span class="p">:</span>
@@ -3041,24 +3051,69 @@ See the <a href="../../advanced/global_configuration/">global configuration guid
                 <span class="p">}</span>
             <span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_completion_with_stream_fallback</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">messages</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]],</span> <span class="n">call_kwargs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]):</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">litellm</span><span class="o">.</span><span class="n">completion</span><span class="p">(</span>
-                <span class="n">model</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">model_name</span><span class="p">,</span>
-                <span class="n">messages</span><span class="o">=</span><span class="n">messages</span><span class="p">,</span>
-                <span class="n">tools</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_tool_schemas</span><span class="p">,</span>
-                <span class="o">**</span><span class="n">call_kwargs</span><span class="p">,</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_apply_reasoning_effort</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">call_kwargs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">effort</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">reasoning_effort</span> <span class="ow">or</span> <span class="s2">""</span><span class="p">)</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">effort</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"none"</span><span class="p">,</span> <span class="s2">"disabled"</span><span class="p">,</span> <span class="s2">"false"</span><span class="p">):</span>
+            <span class="n">effort</span> <span class="o">=</span> <span class="s2">"off"</span>
+        <span class="k">if</span> <span class="n">effort</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">""</span><span class="p">,</span> <span class="s2">"off"</span><span class="p">):</span>
+            <span class="k">return</span>
+        <span class="k">if</span> <span class="s2">"reasoning_effort"</span> <span class="ow">in</span> <span class="n">call_kwargs</span> <span class="ow">or</span> <span class="s2">"thinking"</span> <span class="ow">in</span> <span class="n">call_kwargs</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="n">model_lower</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">model_name</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">model_lower</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"gemini/"</span><span class="p">):</span>
+            <span class="n">call_kwargs</span><span class="p">[</span><span class="s2">"reasoning_effort"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"high"</span> <span class="k">if</span> <span class="n">effort</span> <span class="o">==</span> <span class="s2">"max"</span> <span class="k">else</span> <span class="n">effort</span>
+        <span class="k">elif</span> <span class="n">model_lower</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"anthropic/"</span><span class="p">)</span> <span class="ow">and</span> <span class="s2">"claude"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">model_lower</span><span class="p">:</span>
+            <span class="n">extra_body</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">call_kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"extra_body"</span><span class="p">)</span> <span class="ow">or</span> <span class="p">{})</span>
+            <span class="n">extra_body</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span>
+                <span class="s2">"thinking"</span><span class="p">,</span>
+                <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"enabled"</span><span class="p">,</span> <span class="s2">"budget_tokens"</span><span class="p">:</span> <span class="n">_ANTHROPIC_THINKING_BUDGETS</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">effort</span><span class="p">,</span> <span class="mi">4096</span><span class="p">)},</span>
             <span class="p">)</span>
-        <span class="k">except</span> <span class="p">(</span><span class="n">litellm</span><span class="o">.</span><span class="n">exceptions</span><span class="o">.</span><span class="n">BadRequestError</span><span class="p">,</span> <span class="n">litellm</span><span class="o">.</span><span class="n">exceptions</span><span class="o">.</span><span class="n">UnsupportedParamsError</span><span class="p">)</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-            <span class="k">if</span> <span class="s2">"stream_options"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="nb">str</span><span class="p">(</span><span class="n">e</span><span class="p">):</span>
+            <span class="n">call_kwargs</span><span class="p">[</span><span class="s2">"extra_body"</span><span class="p">]</span> <span class="o">=</span> <span class="n">extra_body</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">call_kwargs</span><span class="p">[</span><span class="s2">"reasoning_effort"</span><span class="p">]</span> <span class="o">=</span> <span class="n">effort</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_strip_reasoning_params</span><span class="p">(</span><span class="n">call_kwargs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="n">removed</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"reasoning_effort"</span><span class="p">,</span> <span class="s2">"thinking"</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">call_kwargs</span><span class="p">:</span>
+                <span class="n">call_kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+                <span class="n">removed</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">call_kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"extra_body"</span><span class="p">),</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">and</span> <span class="s2">"thinking"</span> <span class="ow">in</span> <span class="n">call_kwargs</span><span class="p">[</span><span class="s2">"extra_body"</span><span class="p">]:</span>
+            <span class="n">extra_body</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">call_kwargs</span><span class="p">[</span><span class="s2">"extra_body"</span><span class="p">])</span>
+            <span class="n">extra_body</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"thinking"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">extra_body</span><span class="p">:</span>
+                <span class="n">call_kwargs</span><span class="p">[</span><span class="s2">"extra_body"</span><span class="p">]</span> <span class="o">=</span> <span class="n">extra_body</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">call_kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"extra_body"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="n">removed</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">return</span> <span class="n">removed</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_completion_with_fallback</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">messages</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]],</span> <span class="n">call_kwargs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]):</span>
+        <span class="n">kwargs</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">call_kwargs</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">3</span><span class="p">):</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">litellm</span><span class="o">.</span><span class="n">completion</span><span class="p">(</span>
+                    <span class="n">model</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">model_name</span><span class="p">,</span>
+                    <span class="n">messages</span><span class="o">=</span><span class="n">messages</span><span class="p">,</span>
+                    <span class="n">tools</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_tool_schemas</span><span class="p">,</span>
+                    <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
+                <span class="p">)</span>
+            <span class="k">except</span> <span class="p">(</span><span class="n">litellm</span><span class="o">.</span><span class="n">exceptions</span><span class="o">.</span><span class="n">BadRequestError</span><span class="p">,</span> <span class="n">litellm</span><span class="o">.</span><span class="n">exceptions</span><span class="o">.</span><span class="n">UnsupportedParamsError</span><span class="p">)</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+                <span class="n">err_lower</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
+                <span class="k">if</span> <span class="s2">"stream_options"</span> <span class="ow">in</span> <span class="n">err_lower</span> <span class="ow">and</span> <span class="s2">"stream_options"</span> <span class="ow">in</span> <span class="n">kwargs</span><span class="p">:</span>
+                    <span class="n">kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"stream_options"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+                    <span class="k">continue</span>
+                <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="n">tok</span> <span class="ow">in</span> <span class="n">err_lower</span> <span class="k">for</span> <span class="n">tok</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"reasoning_effort"</span><span class="p">,</span> <span class="s2">"reasoning"</span><span class="p">,</span> <span class="s2">"thinking"</span><span class="p">)):</span>
+                    <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strip_reasoning_params</span><span class="p">(</span><span class="n">kwargs</span><span class="p">):</span>
+                        <span class="k">continue</span>
                 <span class="k">raise</span>
-            <span class="n">call_kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"stream_options"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-            <span class="k">return</span> <span class="n">litellm</span><span class="o">.</span><span class="n">completion</span><span class="p">(</span>
-                <span class="n">model</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">model_name</span><span class="p">,</span>
-                <span class="n">messages</span><span class="o">=</span><span class="n">messages</span><span class="p">,</span>
-                <span class="n">tools</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_tool_schemas</span><span class="p">,</span>
-                <span class="o">**</span><span class="n">call_kwargs</span><span class="p">,</span>
-            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">litellm</span><span class="o">.</span><span class="n">completion</span><span class="p">(</span>
+            <span class="n">model</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">model_name</span><span class="p">,</span>
+            <span class="n">messages</span><span class="o">=</span><span class="n">messages</span><span class="p">,</span>
+            <span class="n">tools</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_tool_schemas</span><span class="p">,</span>
+            <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_query</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -3073,26 +3128,17 @@ See the <a href="../../advanced/global_configuration/">global configuration guid
         <span class="k">try</span><span class="p">:</span>
             <span class="n">call_kwargs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">model_kwargs</span> <span class="o">|</span> <span class="n">kwargs</span>
             <span class="n">call_kwargs</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"timeout"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">timeout</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_apply_reasoning_effort</span><span class="p">(</span><span class="n">call_kwargs</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">on_stream_event</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">use_stream</span><span class="p">:</span>
                 <span class="n">call_kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"stream"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
                 <span class="n">call_kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"stream_options"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
                 <span class="k">if</span> <span class="n">cancel_event</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                    <span class="k">return</span> <span class="n">litellm</span><span class="o">.</span><span class="n">completion</span><span class="p">(</span>
-                        <span class="n">model</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">model_name</span><span class="p">,</span>
-                        <span class="n">messages</span><span class="o">=</span><span class="n">messages</span><span class="p">,</span>
-                        <span class="n">tools</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_tool_schemas</span><span class="p">,</span>
-                        <span class="o">**</span><span class="n">call_kwargs</span><span class="p">,</span>
-                    <span class="p">)</span>
+                    <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_completion_with_fallback</span><span class="p">(</span><span class="n">messages</span><span class="p">,</span> <span class="n">call_kwargs</span><span class="p">)</span>
                 <span class="n">result_q</span><span class="p">:</span> <span class="n">queue</span><span class="o">.</span><span class="n">Queue</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]</span> <span class="o">=</span> <span class="n">queue</span><span class="o">.</span><span class="n">Queue</span><span class="p">(</span><span class="n">maxsize</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
 
                 <span class="k">def</span><span class="w"> </span><span class="nf">_nonstream_worker</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
                     <span class="k">try</span><span class="p">:</span>
-                        <span class="n">resp</span> <span class="o">=</span> <span class="n">litellm</span><span class="o">.</span><span class="n">completion</span><span class="p">(</span>
-                            <span class="n">model</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">model_name</span><span class="p">,</span>
-                            <span class="n">messages</span><span class="o">=</span><span class="n">messages</span><span class="p">,</span>
-                            <span class="n">tools</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_tool_schemas</span><span class="p">,</span>
-                            <span class="o">**</span><span class="n">call_kwargs</span><span class="p">,</span>
-                        <span class="p">)</span>
+                        <span class="n">resp</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_completion_with_fallback</span><span class="p">(</span><span class="n">messages</span><span class="p">,</span> <span class="n">call_kwargs</span><span class="p">)</span>
                         <span class="n">result_q</span><span class="o">.</span><span class="n">put</span><span class="p">((</span><span class="s2">"ok"</span><span class="p">,</span> <span class="n">resp</span><span class="p">))</span>
                     <span class="k">except</span> <span class="ne">BaseException</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
                         <span class="n">result_q</span><span class="o">.</span><span class="n">put</span><span class="p">((</span><span class="s2">"err"</span><span class="p">,</span> <span class="n">exc</span><span class="p">))</span>
@@ -3112,7 +3158,7 @@ See the <a href="../../advanced/global_configuration/">global configuration guid
             <span class="n">call_kwargs</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"stream_options"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"include_usage"</span><span class="p">:</span> <span class="kc">True</span><span class="p">})</span>
             <span class="n">chunks</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
             <span class="k">if</span> <span class="n">cancel_event</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">stream</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_completion_with_stream_fallback</span><span class="p">(</span><span class="n">messages</span><span class="p">,</span> <span class="n">call_kwargs</span><span class="p">)</span>
+                <span class="n">stream</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_completion_with_fallback</span><span class="p">(</span><span class="n">messages</span><span class="p">,</span> <span class="n">call_kwargs</span><span class="p">)</span>
                 <span class="k">for</span> <span class="n">chunk</span> <span class="ow">in</span> <span class="n">stream</span><span class="p">:</span>
                     <span class="n">chunks</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">chunk</span><span class="p">)</span>
                     <span class="bp">self</span><span class="o">.</span><span class="n">_emit_stream_chunk</span><span class="p">(</span><span class="n">chunk</span><span class="p">,</span> <span class="n">on_stream_event</span><span class="p">)</span>
@@ -3122,7 +3168,7 @@ See the <a href="../../advanced/global_configuration/">global configuration guid
 
                 <span class="k">def</span><span class="w"> </span><span class="nf">_stream_worker</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
                     <span class="k">try</span><span class="p">:</span>
-                        <span class="n">s</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_completion_with_stream_fallback</span><span class="p">(</span><span class="n">messages</span><span class="p">,</span> <span class="n">call_kwargs</span><span class="p">)</span>
+                        <span class="n">s</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_completion_with_fallback</span><span class="p">(</span><span class="n">messages</span><span class="p">,</span> <span class="n">call_kwargs</span><span class="p">)</span>
                         <span class="n">stream_holder</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">s</span>
                         <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">s</span><span class="p">:</span>
                             <span class="k">if</span> <span class="n">cancel_event</span><span class="o">.</span><span class="n">is_set</span><span class="p">():</span>
