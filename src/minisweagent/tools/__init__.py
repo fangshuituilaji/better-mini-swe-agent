@@ -18,6 +18,7 @@ def _bash_placeholder(args: dict[str, Any], cwd: str) -> dict[str, Any]:
 BASH_TOOL_SPEC = ToolSpec(
     name="bash",
     label="Bash",
+    icon="⚡",
     read_only=False,
     schema=BASH_TOOL,
     handler=_bash_placeholder,

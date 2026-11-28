@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -94,3 +95,41 @@ class TestLitellmModel:
         model = LitellmModel(model_name="gpt-4")
         result = model.format_observation_messages({"extra": {}}, [])
         assert result == []
+
+    def test_streaming_query_emits_reasoning_and_content(self):
+        model = LitellmModel(model_name="gpt-4")
+        chunks = [
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content="step 1 ", content=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content="step 2", content="Hi "))]),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content=None, content="there"))]),
+        ]
+        built_msg = MagicMock()
+        built_msg.tool_calls = [
+            SimpleNamespace(id="c1", function=SimpleNamespace(name="bash", arguments='{"command": "echo ok"}'))
+        ]
+        built_msg.model_dump.return_value = {"role": "assistant", "content": "Hi there", "reasoning_content": "step 1 step 2"}
+        built_resp = MagicMock()
+        built_resp.choices = [SimpleNamespace(message=built_msg, finish_reason="tool_calls")]
+        built_resp.model_dump.return_value = {"id": "r1"}
+
+        events: list[tuple[str, str]] = []
+        with (
+            patch("litellm.completion", return_value=iter(chunks)) as mock_comp,
+            patch("litellm.stream_chunk_builder", return_value=built_resp) as mock_builder,
+            patch("litellm.cost_calculator.completion_cost", return_value=0.01),
+        ):
+            res = model.query(
+                [{"role": "user", "content": "hi"}],
+                on_stream_event=lambda kind, text: events.append((kind, text)),
+            )
+
+        assert mock_comp.call_args.kwargs["stream"] is True
+        assert mock_comp.call_args.kwargs["stream_options"] == {"include_usage": True}
+        assert mock_builder.called
+        assert events == [
+            ("reasoning", "step 1 "),
+            ("reasoning", "step 2"),
+            ("content", "Hi "),
+            ("content", "there"),
+        ]
+        assert res["extra"]["actions"] == [{"command": "echo ok", "tool_call_id": "c1"}]

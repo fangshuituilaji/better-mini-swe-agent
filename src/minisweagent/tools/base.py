@@ -16,6 +16,7 @@ class ToolSpec:
     handler: Callable[[dict[str, Any], str], dict[str, Any]]
     read_only: bool = False
     label: str = ""
+    icon: str = "⚙"
     summarize: Callable[[dict[str, Any]], str] | None = None
     format_input: Callable[[dict[str, Any]], str] | None = None
 

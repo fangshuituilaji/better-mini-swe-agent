@@ -129,6 +129,12 @@ def test_tool_registry_unknown_raises():
         create_tool_registry(["bash", "nonexistent_tool"])
 
 
+def test_builtin_tools_have_distinct_icons():
+    icons = [spec.icon for spec in BUILTIN_TOOLS.values()]
+    assert all(isinstance(icon, str) and icon for icon in icons)
+    assert len(icons) == len(set(icons))
+
+
 def test_litellm_model_multitool_and_default_compatibility():
     default_model = LitellmModel(model_name="openai/gpt-4o")
     assert default_model._tool_schemas == [BASH_TOOL]

@@ -22,7 +22,7 @@ from textual.message import Message
 from textual.widgets import Button, Collapsible, Markdown, Static, TextArea
 
 from minisweagent.agents.default import AgentConfig, DefaultAgent
-from minisweagent.exceptions import Submitted, UserInterruption
+from minisweagent.exceptions import LimitsExceeded, Submitted, TimeExceeded, UserInterruption
 from minisweagent.tools import create_tool_registry
 
 
@@ -107,6 +107,37 @@ class ChatInput(TextArea):
         await super()._on_key(event)
 
 
+class ThinkingCard(Collapsible):
+    """Collapsible card displaying the model's thinking/reasoning chain."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self._started_at = time.monotonic()
+        self.thinking_text = ""
+        self._body_widget = Static("", markup=False, classes="thinking-body")
+        super().__init__(
+            self._body_widget,
+            title="💭 [bold #c4b5fd]思考中…[/]",
+            collapsed=True,
+            collapsed_symbol="▸",
+            expanded_symbol="▾",
+            classes="thinking-card thinking",
+            **kwargs,
+        )
+
+    def set_text(self, text: str, *, finished: bool = False) -> None:
+        self.thinking_text = text
+        clean = text.strip()
+        self._body_widget.update(clean or "(无思考内容)")
+        dur = f"{time.monotonic() - self._started_at:.1f}s"
+        n_chars = len(clean)
+        if finished:
+            self.remove_class("thinking")
+            self.add_class("done")
+            self.title = f"💭 [bold #a1a1aa]思考过程[/] [#71717a]· {dur} · {n_chars} 字[/]"
+        else:
+            self.title = f"💭 [bold #c4b5fd]思考中…[/] [#71717a]· {dur} · {n_chars} 字[/]"
+
+
 class ToolCallCard(Collapsible):
     """Collapsible card displaying a tool call and its output with status color."""
 
@@ -115,12 +146,14 @@ class ToolCallCard(Collapsible):
         command: str,
         *,
         tool_label: str = "Bash",
+        tool_icon: str = "⚡",
         summary: str = "",
         input_preview: str | None = None,
         **kwargs: Any,
     ) -> None:
         self._started_at = time.monotonic()
         self.tool_label = tool_label
+        self.tool_icon = tool_icon
         self.summary = summary
         self.command_text = command
         self.output_text = "(执行中...)"
@@ -141,8 +174,11 @@ class ToolCallCard(Collapsible):
     def _format_title(self, dot: str, status_markup: str) -> str:
         label = escape(self.tool_label)
         if self.summary:
-            return f"{dot} [bold #e4e4e7]{label}[/] [#a1a1aa]{escape(self.summary)}[/] [#71717a]·[/] {status_markup}"
-        return f"{dot} [bold #e4e4e7]{label}[/] {status_markup}"
+            return (
+                f"{dot} {self.tool_icon} [bold #e4e4e7]{label}[/] "
+                f"[#a1a1aa]{escape(self.summary)}[/] [#71717a]·[/] {status_markup}"
+            )
+        return f"{dot} {self.tool_icon} [bold #e4e4e7]{label}[/] {status_markup}"
 
     def set_result(
         self,
@@ -262,7 +298,8 @@ class MiniTuiApp(App[None]):
         margin: 1 0 0 0;
     }
 
-    ToolCallCard {
+    ToolCallCard,
+    ThinkingCard {
         width: 1fr;
         height: auto;
         background: transparent;
@@ -271,11 +308,13 @@ class MiniTuiApp(App[None]):
         margin: 0 0 0 1;
     }
 
-    ToolCallCard:focus-within {
+    ToolCallCard:focus-within,
+    ThinkingCard:focus-within {
         background-tint: transparent;
     }
 
-    ToolCallCard > CollapsibleTitle {
+    ToolCallCard > CollapsibleTitle,
+    ThinkingCard > CollapsibleTitle {
         width: 1fr;
         height: auto;
         padding: 0 1;
@@ -285,17 +324,32 @@ class MiniTuiApp(App[None]):
     }
 
     ToolCallCard > CollapsibleTitle:hover,
-    ToolCallCard > CollapsibleTitle:focus {
+    ToolCallCard > CollapsibleTitle:focus,
+    ThinkingCard > CollapsibleTitle:hover,
+    ThinkingCard > CollapsibleTitle:focus {
         background: #1f1f26;
         color: #fafafa;
         text-style: none;
     }
 
-    ToolCallCard > Contents {
+    ToolCallCard > Contents,
+    ThinkingCard > Contents {
         margin: 0 1 1 3;
         padding: 1 2;
         background: #1a1a20;
         border-left: solid #3f3f46;
+    }
+
+    ThinkingCard.thinking > Contents {
+        border-left: solid #a78bfa;
+    }
+
+    ThinkingCard.done > Contents {
+        border-left: solid #52525b;
+    }
+
+    .thinking-body {
+        color: #a1a1aa;
     }
 
     ToolCallCard.running > Contents {
@@ -577,12 +631,48 @@ class MiniTuiApp(App[None]):
         command: str,
         *,
         tool_label: str = "Bash",
+        tool_icon: str = "⚡",
         summary: str = "",
         input_preview: str | None = None,
     ) -> ToolCallCard:
-        card = ToolCallCard(command, tool_label=tool_label, summary=summary, input_preview=input_preview)
+        card = ToolCallCard(
+            command,
+            tool_label=tool_label,
+            tool_icon=tool_icon,
+            summary=summary,
+            input_preview=input_preview,
+        )
         self._mount_before_status(card)
         return card
+
+    def add_thinking_card(self) -> ThinkingCard:
+        card = ThinkingCard()
+        self._mount_before_status(card)
+        return card
+
+    def update_thinking_card(self, card: ThinkingCard, text: str, *, finished: bool = False) -> None:
+        scroll = self.query_one("#chat-scroll", ChatScroll)
+        was_following = self._auto_scroll and self._is_near_bottom(scroll)
+        card.set_text(text, finished=finished)
+        self._maybe_follow_bottom(was_following, mark_unread=True)
+
+    def start_assistant_stream(self) -> tuple[Static, Markdown]:
+        header = Static("◆ mini", markup=False, classes="assistant-header")
+        md = Markdown("", classes="assistant-msg")
+        self._mount_before_status(header)
+        self._mount_before_status(md)
+        return header, md
+
+    def update_assistant_stream(self, md: Markdown, text: str) -> None:
+        scroll = self.query_one("#chat-scroll", ChatScroll)
+        was_following = self._auto_scroll and self._is_near_bottom(scroll)
+        md.update(text)
+        self._maybe_follow_bottom(was_following, mark_unread=True)
+
+    def remove_widgets(self, *widgets: Any) -> None:
+        for w in widgets:
+            if w is not None:
+                w.remove()
 
     def remove_tool_card(self, card: ToolCallCard) -> None:
         card.remove()
@@ -746,6 +836,7 @@ class TuiAgent(DefaultAgent):
         self._input_queue: queue.Queue[str | None] = queue.Queue()
         self._confirm_queue: queue.Queue[tuple[bool, str]] = queue.Queue()
         self._empty_submit_retries = 0
+        self._streamed_turn = False
         self._tool_registry = create_tool_registry(self.config.tools)
 
     def _call_ui(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
@@ -792,16 +883,117 @@ class TuiAgent(DefaultAgent):
                 pass
 
     def query(self) -> dict:
-        if self._app is not None:
-            self._call_ui(self._app.set_busy, True, "思考中...")
-        msg = super().query()
-        if self._app is not None:
-            self._call_ui(self._app.refresh_top_bar)
-        return msg
+        if self._app is None or not getattr(self.model, "supports_streaming", False):
+            if self._app is not None:
+                self._call_ui(self._app.set_busy, True, "思考中...")
+            msg = super().query()
+            if self._app is not None:
+                self._call_ui(self._app.refresh_top_bar)
+            return msg
+
+        if 0 < self.config.step_limit <= self.n_calls or 0 < self.config.cost_limit <= self.cost:
+            raise LimitsExceeded(
+                {
+                    "role": "exit",
+                    "content": "LimitsExceeded",
+                    "extra": {"exit_status": "LimitsExceeded", "submission": ""},
+                }
+            )
+        if 0 < self.config.wall_time_limit_seconds <= int(time.time() - self._start_time):
+            raise TimeExceeded(
+                {
+                    "role": "exit",
+                    "content": "TimeExceeded",
+                    "extra": {"exit_status": "TimeExceeded", "submission": ""},
+                }
+            )
+
+        self.n_calls += 1
+        self._call_ui(self._app.set_busy, True, "思考中...")
+
+        thinking_card: ThinkingCard | None = None
+        assistant_header: Static | None = None
+        assistant_md: Markdown | None = None
+        reasoning_buf: list[str] = []
+        content_buf: list[str] = []
+        last_flush = 0.0
+
+        def cleanup() -> None:
+            nonlocal thinking_card, assistant_header, assistant_md
+            self._call_ui(self._app.remove_widgets, thinking_card, assistant_header, assistant_md)
+            thinking_card = None
+            assistant_header = None
+            assistant_md = None
+            reasoning_buf.clear()
+            content_buf.clear()
+
+        def on_stream_event(kind: str, delta: str) -> None:
+            nonlocal thinking_card, assistant_header, assistant_md, last_flush
+            now = time.monotonic()
+            if kind == "reset":
+                cleanup()
+                return
+            if kind == "reasoning":
+                reasoning_buf.append(delta)
+                if thinking_card is None:
+                    thinking_card = self._call_ui(self._app.add_thinking_card)
+                    last_flush = 0.0
+                if now - last_flush >= 0.05:
+                    self._call_ui(
+                        self._app.update_thinking_card,
+                        thinking_card,
+                        "".join(reasoning_buf),
+                        finished=False,
+                    )
+                    last_flush = now
+            elif kind == "content":
+                if thinking_card is not None and not content_buf:
+                    self._call_ui(
+                        self._app.update_thinking_card,
+                        thinking_card,
+                        "".join(reasoning_buf),
+                        finished=True,
+                    )
+                content_buf.append(delta)
+                if assistant_md is None:
+                    assistant_header, assistant_md = self._call_ui(self._app.start_assistant_stream)
+                    last_flush = 0.0
+                if now - last_flush >= 0.05:
+                    self._call_ui(self._app.update_assistant_stream, assistant_md, "".join(content_buf))
+                    last_flush = now
+
+        try:
+            message = self.model.query(self.messages, on_stream_event=on_stream_event)
+        except Exception:
+            cleanup()
+            raise
+
+        if thinking_card is not None:
+            final_rc = message.get("reasoning_content") or "".join(reasoning_buf)
+            self._call_ui(self._app.update_thinking_card, thinking_card, final_rc, finished=True)
+        final_text = _extract_assistant_text(message) or "".join(content_buf).strip()
+        if assistant_md is not None and final_text:
+            self._call_ui(self._app.update_assistant_stream, assistant_md, final_text)
+        elif assistant_md is not None and not final_text:
+            self._call_ui(self._app.remove_widgets, assistant_header, assistant_md)
+            assistant_md = None
+
+        self._streamed_turn = thinking_card is not None or assistant_md is not None
+        self.cost += message.get("extra", {}).get("cost", 0.0)
+        self.add_messages(message)
+        self._call_ui(self._app.refresh_top_bar)
+        return message
 
     def add_messages(self, *messages: dict) -> list[dict]:
         for msg in messages:
             if msg.get("role") == "assistant" and self._app is not None:
+                if self._streamed_turn:
+                    self._streamed_turn = False
+                    continue
+                if rc := msg.get("reasoning_content"):
+                    if isinstance(rc, str) and rc.strip():
+                        card = self._call_ui(self._app.add_thinking_card)
+                        self._call_ui(self._app.update_thinking_card, card, rc, finished=True)
                 if text := _extract_assistant_text(msg):
                     self._call_ui(self._app.add_assistant_message, text)
         return super().add_messages(*messages)
@@ -830,12 +1022,14 @@ class TuiAgent(DefaultAgent):
                     last_card = None
                 else:
                     label = spec.display_label() if spec else tool_name
+                    icon = spec.icon if spec else "⚙"
                     summary = spec.summary_text(args) if spec else ""
                     preview = spec.input_text(args) if spec else str(args)
                     last_card = self._call_ui(
                         self._app.add_tool_card,
                         cmd or preview,
                         tool_label=label,
+                        tool_icon=icon,
                         summary=summary,
                         input_preview=preview,
                     )

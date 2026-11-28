@@ -9,7 +9,15 @@ from textual.containers import Horizontal
 from textual.widgets import Button, Markdown
 
 from minisweagent.agents import get_agent
-from minisweagent.agents.tui import ChatInput, ChatScroll, LazyModel, MiniTuiApp, ToolCallCard, TuiAgent
+from minisweagent.agents.tui import (
+    ChatInput,
+    ChatScroll,
+    LazyModel,
+    MiniTuiApp,
+    ThinkingCard,
+    ToolCallCard,
+    TuiAgent,
+)
 from minisweagent.environments.local import LocalEnvironment
 from minisweagent.exceptions import FormatError
 from minisweagent.models.test_models import DeterministicToolcallModel, make_toolcall_output
@@ -367,8 +375,10 @@ def test_tui_multi_tool_cards_and_readonly_confirm(tmp_path):
             cards = list(app.query(ToolCallCard))
             assert len(cards) == 2
             assert cards[0].tool_label == "Read"
+            assert "📄" in str(cards[0].title)
             assert cards[0].has_class("success")
             assert cards[1].tool_label == "Edit"
+            assert "✏️" in str(cards[1].title)
 
             await pilot.click("#confirm-yes")
             await _wait_until(lambda: not app._busy and agent.n_calls == 3, pilot)
@@ -385,3 +395,62 @@ def test_tui_multi_tool_cards_and_readonly_confirm(tmp_path):
     asyncio.run(scenario())
     assert target.read_text(encoding="utf-8") == "hello mini\n"
     assert create_tool_registry(config["tools"]).get("ocr_file") is not None
+
+
+def test_tui_streaming_thinking_and_content():
+    """Verify streaming model renders collapsible ThinkingCard and non-duplicated Markdown."""
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+
+    class _StreamingModel(DeterministicToolcallModel):
+        supports_streaming = True
+
+        def query(self, messages, **kwargs):
+            on_stream_event = kwargs.pop("on_stream_event", None)
+            if on_stream_event is not None:
+                on_stream_event("reasoning", "先分析需求，")
+                on_stream_event("reasoning", "再准备结束。")
+                on_stream_event("content", "你好，")
+                on_stream_event("content", "流式输出正常！")
+            msg = super().query(messages, **kwargs)
+            msg = dict(msg)
+            msg["reasoning_content"] = "先分析需求，再准备结束。"
+            return msg
+
+    model = _StreamingModel(
+        outputs=_make_tc_model(
+            [("你好，流式输出正常！", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'"}])]
+        ).config.outputs
+    )
+    agent = TuiAgent(model=model, env=LocalEnvironment(), **config)
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            chat_input.insert("测试流式思考")
+            await pilot.press("enter")
+
+            await _wait_until(lambda: not app._busy and agent.n_calls == 1, pilot)
+            thinking_cards = list(app.query(ThinkingCard))
+            assert len(thinking_cards) == 1
+            assert thinking_cards[0].collapsed is True
+            assert "先分析需求，再准备结束。" in thinking_cards[0].thinking_text
+            assert "💭" in str(thinking_cards[0].title)
+
+            # Click ThinkingCard title to expand
+            title_widget = app.query_one("ThinkingCard CollapsibleTitle")
+            await pilot.click(title_widget)
+            await pilot.pause()
+            assert thinking_cards[0].collapsed is False
+
+            # Assistant Markdown mounted exactly once (no duplicate from add_messages)
+            assert len(list(app.query(Markdown))) == 1
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
+    assert agent.n_calls == 1

@@ -49,6 +49,7 @@ class LitellmModelConfig(BaseModel):
 
 
 class LitellmModel:
+    supports_streaming: bool = True
     abort_exceptions: list[type[Exception]] = [
         litellm.exceptions.UnsupportedParamsError,
         litellm.exceptions.NotFoundError,
@@ -72,14 +73,46 @@ class LitellmModel:
             self._tool_schemas = [BASH_TOOL]
             self._allowed_tools = None
 
-    def _query(self, messages: list[dict[str, str]], **kwargs):
+    def _query(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        on_stream_event: Callable[[str, str], None] | None = None,
+        **kwargs,
+    ):
         try:
-            return litellm.completion(
+            call_kwargs = self.config.model_kwargs | kwargs
+            if on_stream_event is None:
+                return litellm.completion(
+                    model=self.config.model_name,
+                    messages=messages,
+                    tools=self._tool_schemas,
+                    **call_kwargs,
+                )
+            call_kwargs.setdefault("stream", True)
+            call_kwargs.setdefault("stream_options", {"include_usage": True})
+            stream = litellm.completion(
                 model=self.config.model_name,
                 messages=messages,
                 tools=self._tool_schemas,
-                **(self.config.model_kwargs | kwargs),
+                **call_kwargs,
             )
+            chunks: list[Any] = []
+            for chunk in stream:
+                chunks.append(chunk)
+                choices = getattr(chunk, "choices", None)
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                if delta is None:
+                    continue
+                rc = delta.get("reasoning_content") if isinstance(delta, dict) else getattr(delta, "reasoning_content", None)
+                if rc:
+                    on_stream_event("reasoning", rc)
+                txt = delta.get("content") if isinstance(delta, dict) else getattr(delta, "content", None)
+                if txt:
+                    on_stream_event("content", txt)
+            return litellm.stream_chunk_builder(chunks, messages=messages)
         except litellm.exceptions.AuthenticationError as e:
             e.message += " You can permanently set your API key with `mini-extra config set KEY VALUE`."
             raise e
@@ -90,9 +123,16 @@ class LitellmModel:
         return set_cache_control(prepared, mode=self.config.set_cache_control)
 
     def query(self, messages: list[dict[str, str]], **kwargs) -> dict:
-        for attempt in retry(logger=logger, abort_exceptions=self.abort_exceptions):
+        on_stream_event = kwargs.pop("on_stream_event", None)
+        for attempt_idx, attempt in enumerate(retry(logger=logger, abort_exceptions=self.abort_exceptions)):
             with attempt:
-                response = self._query(self._prepare_messages_for_api(messages), **kwargs)
+                if on_stream_event is not None and attempt_idx > 0:
+                    on_stream_event("reset", "")
+                response = self._query(
+                    self._prepare_messages_for_api(messages),
+                    on_stream_event=on_stream_event,
+                    **kwargs,
+                )
         cost_output = self._calculate_cost(response)
         GLOBAL_MODEL_STATS.add(cost_output["cost"])
         # Note: all model.query() implementations must persist the response and cost on FormatError.
