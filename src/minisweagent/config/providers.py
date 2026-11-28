@@ -31,6 +31,23 @@ class ProviderConfig(BaseModel):
     extra_headers: dict[str, str] = Field(default_factory=dict)
 
 
+class DeepSeekToolsConfig(BaseModel):
+    """Configuration for DeepSeek native tools (web_search, web_fetch, ocr_file)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    api_key: str = ""
+    base_url: str = ""
+
+
+class ToolsSettings(BaseModel):
+    """Tool-specific API settings stored in settings.json."""
+
+    model_config = ConfigDict(extra="allow")
+
+    deepseek: DeepSeekToolsConfig = Field(default_factory=DeepSeekToolsConfig)
+
+
 class SettingsFile(BaseModel):
     """Root schema for ~/.better-mini-swe-agent/settings.json."""
 
@@ -39,6 +56,7 @@ class SettingsFile(BaseModel):
     schema_version: int = 1
     active_provider: str = ""
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
+    tools: ToolsSettings = Field(default_factory=ToolsSettings)
 
 
 BUILTIN_PROVIDER_PRESETS: dict[str, ProviderConfig] = {
@@ -175,16 +193,69 @@ def list_all_providers(settings: SettingsFile | None = None) -> dict[str, tuple[
     return merged
 
 
+def _expand_secret(raw: str) -> str:
+    clean = raw.strip()
+    if not clean:
+        return ""
+    if match := _ENV_VAR_RE.match(clean):
+        return os.getenv(match.group(1), "").strip()
+    return clean
+
+
 def resolve_api_key(provider: ProviderConfig) -> str:
     """Resolve API key from literal value, ${ENV_VAR} reference, or api_key_env."""
-    raw = provider.api_key.strip()
-    if raw:
-        if match := _ENV_VAR_RE.match(raw):
-            return os.getenv(match.group(1), "").strip()
-        return raw
+    if expanded := _expand_secret(provider.api_key):
+        return expanded
     if provider.api_key_env:
         return os.getenv(provider.api_key_env.strip(), "").strip()
     return ""
+
+
+def get_deepseek_tools_config(settings_path: Path | None = None) -> DeepSeekToolsConfig:
+    """Return the persisted tools.deepseek configuration."""
+    return load_settings(settings_path).tools.deepseek
+
+
+def set_deepseek_tools_config(
+    *,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    settings_path: Path | None = None,
+) -> SettingsFile:
+    """Update tools.deepseek settings and persist to settings.json."""
+    settings = load_settings(settings_path)
+    if api_key is not None:
+        settings.tools.deepseek.api_key = api_key.strip()
+    if base_url is not None:
+        settings.tools.deepseek.base_url = base_url.strip().rstrip("/")
+    save_settings(settings, settings_path)
+    return settings
+
+
+def resolve_deepseek_tools_api_key(settings_path: Path | None = None) -> tuple[str, str]:
+    """Resolve DeepSeek Tools API key and its source.
+
+    Priority: tools.deepseek.api_key -> DEEPSEEK_API_KEY env -> providers.deepseek.
+    """
+    settings = load_settings(settings_path)
+    if key := _expand_secret(settings.tools.deepseek.api_key):
+        return key, "tools.deepseek"
+    if env_key := os.getenv("DEEPSEEK_API_KEY", "").strip():
+        return env_key, "env:DEEPSEEK_API_KEY"
+    if ds_provider := settings.providers.get("deepseek"):
+        if p_key := resolve_api_key(ds_provider):
+            return p_key, "providers.deepseek"
+    return "", ""
+
+
+def resolve_deepseek_tools_base_url(settings_path: Path | None = None) -> str:
+    """Resolve DeepSeek Tools API base URL."""
+    settings = load_settings(settings_path)
+    if custom := settings.tools.deepseek.base_url.strip().rstrip("/"):
+        return custom
+    if env_url := os.getenv("DEEPSEEK_TOOLS_BASE_URL", "").strip().rstrip("/"):
+        return env_url
+    return "https://api.deepseek.com"
 
 
 def format_litellm_model_name(provider: ProviderConfig, model_override: str | None = None) -> str:

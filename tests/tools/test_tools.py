@@ -151,3 +151,40 @@ def test_litellm_model_multitool_and_default_compatibility():
     )
     actions = multi_model._parse_actions(resp)
     assert actions == [{"tool_name": "read_file", "args": {"path": "README.md"}, "tool_call_id": "call_1"}]
+
+
+def test_deepseek_tools_settings_resolution(tmp_path, monkeypatch):
+    from minisweagent.config.providers import ProviderConfig, set_deepseek_tools_config, upsert_provider
+
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_TOOLS_BASE_URL", raising=False)
+
+    # Missing key shows helpful /tools hint
+    missing = BUILTIN_TOOLS["web_search"].handler({"query": "hello"}, str(tmp_path))
+    assert missing["returncode"] == 1
+    assert "DEEPSEEK_API_KEY is not set" in missing["exception_info"]
+    assert "/tools" in missing["exception_info"]
+
+    # Fallback to providers.deepseek when env & tools.deepseek are unset
+    upsert_provider(
+        "deepseek",
+        ProviderConfig(name="DeepSeek", protocol="openai", api_key="sk-from-provider", model="deepseek-chat"),
+        activate=True,
+    )
+    mock_resp = MagicMock(ok=True)
+    mock_resp.json.return_value = {"results": [{"title": "OK", "url": "https://example.com", "summary": "ok"}]}
+    with patch("minisweagent.tools.deepseek_tools.requests.post", return_value=mock_resp) as post_mock:
+        res = BUILTIN_TOOLS["web_search"].handler({"query": "ok"}, str(tmp_path))
+    assert res["returncode"] == 0
+    assert post_mock.call_args.kwargs["headers"]["Authorization"] == "Bearer sk-from-provider"
+
+    # Dedicated tools.deepseek overrides provider & env and supports ${ENV_VAR}
+    monkeypatch.setenv("MY_DS_TOOLS_KEY", "sk-dedicated-tools")
+    set_deepseek_tools_config(api_key="${MY_DS_TOOLS_KEY}", base_url="https://custom.deepseek.local/")
+    with patch("minisweagent.tools.deepseek_tools.requests.post", return_value=mock_resp) as post_mock:
+        res = BUILTIN_TOOLS["web_search"].handler({"query": "ok"}, str(tmp_path))
+    assert res["returncode"] == 0
+    assert post_mock.call_args.args[0] == "https://custom.deepseek.local/v1/tools/search"
+    assert post_mock.call_args.kwargs["headers"]["Authorization"] == "Bearer sk-dedicated-tools"

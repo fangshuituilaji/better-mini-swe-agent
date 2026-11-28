@@ -72,3 +72,30 @@ def test_configure_if_first_time_skips_when_provider_exists(tmp_path, monkeypatc
 
     # Should return cleanly without prompting for stdin
     configure_if_first_time()
+
+
+def test_tools_cli_show_set_clear(tmp_path, monkeypatch):
+    from minisweagent.config.providers import get_deepseek_tools_config
+    from minisweagent.run.utilities.tools_config import app as tools_app
+
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    runner = CliRunner()
+
+    res_set = runner.invoke(
+        tools_app,
+        ["set", "--api-key", "sk-tools-cli", "--base-url", "https://tools.example.com"],
+    )
+    assert res_set.exit_code == 0
+    assert get_deepseek_tools_config().api_key == "sk-tools-cli"
+    assert get_deepseek_tools_config().base_url == "https://tools.example.com"
+
+    res_show = runner.invoke(tools_app, ["show"])
+    assert res_show.exit_code == 0
+    assert "DeepSeek Tools" in res_show.stdout
+
+    res_clear = runner.invoke(tools_app, ["clear"])
+    assert res_clear.exit_code == 0
+    assert get_deepseek_tools_config().api_key == ""
+    assert get_deepseek_tools_config().base_url == ""

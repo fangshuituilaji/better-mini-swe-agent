@@ -9,20 +9,24 @@ from urllib.parse import urlparse
 
 import requests
 
+from minisweagent.config.providers import resolve_deepseek_tools_api_key, resolve_deepseek_tools_base_url
 from minisweagent.tools.base import ToolSpec
 from minisweagent.tools.files import _resolve_path
 
 _DEFAULT_BASE_URL = "https://api.deepseek.com"
 _DEFAULT_FETCH_MAX_CHARS = 12000
+_MISSING_KEY_MSG = (
+    "DEEPSEEK_API_KEY is not set (use /tools in TUI or `mini-extra tools set` to configure DeepSeek Tools API)"
+)
 
 
 def _get_api_key() -> str | None:
-    key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    key, _ = resolve_deepseek_tools_api_key()
     return key or None
 
 
 def _base_url() -> str:
-    return os.getenv("DEEPSEEK_TOOLS_BASE_URL", _DEFAULT_BASE_URL).rstrip("/")
+    return resolve_deepseek_tools_base_url() or _DEFAULT_BASE_URL
 
 
 def _http_error(resp: requests.Response) -> dict[str, Any]:
@@ -39,7 +43,7 @@ def _http_error(resp: requests.Response) -> dict[str, Any]:
 def _web_search_handler(args: dict[str, Any], cwd: str) -> dict[str, Any]:
     api_key = _get_api_key()
     if not api_key:
-        return {"output": "", "returncode": 1, "exception_info": "DEEPSEEK_API_KEY is not set"}
+        return {"output": "", "returncode": 1, "exception_info": _MISSING_KEY_MSG}
     query = str(args.get("query", "")).strip()
     if not query:
         return {"output": "", "returncode": 1, "exception_info": "Missing required argument: query"}
@@ -77,7 +81,7 @@ def _web_search_handler(args: dict[str, Any], cwd: str) -> dict[str, Any]:
 def _web_fetch_handler(args: dict[str, Any], cwd: str) -> dict[str, Any]:
     api_key = _get_api_key()
     if not api_key:
-        return {"output": "", "returncode": 1, "exception_info": "DEEPSEEK_API_KEY is not set"}
+        return {"output": "", "returncode": 1, "exception_info": _MISSING_KEY_MSG}
     url = str(args.get("url", "")).strip()
     if not url:
         return {"output": "", "returncode": 1, "exception_info": "Missing required argument: url"}
@@ -104,7 +108,7 @@ def _web_fetch_handler(args: dict[str, Any], cwd: str) -> dict[str, Any]:
 def _ocr_file_handler(args: dict[str, Any], cwd: str) -> dict[str, Any]:
     api_key = _get_api_key()
     if not api_key:
-        return {"output": "", "returncode": 1, "exception_info": "DEEPSEEK_API_KEY is not set"}
+        return {"output": "", "returncode": 1, "exception_info": _MISSING_KEY_MSG}
     path_str = str(args.get("path", "")).strip()
     if not path_str:
         return {"output": "", "returncode": 1, "exception_info": "Missing required argument: path"}

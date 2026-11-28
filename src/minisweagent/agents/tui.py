@@ -91,7 +91,7 @@ class ChatInput(TextArea):
             soft_wrap=True,
             show_line_numbers=False,
             highlight_cursor_line=False,
-            placeholder="输入消息，Enter 发送 · Ctrl+J 换行 · /provider 切换模型 · /y 自动 · /c 确认 · /exit 退出",
+            placeholder="输入消息，或输入 /provider、/tools、/h ...",
             **kwargs,
         )
 
@@ -352,6 +352,7 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
                     yield Input(id="prov-model", placeholder="例如 deepseek-chat")
                     yield Static("", id="prov-error")
             with Horizontal(id="provider-actions"):
+                yield Button("工具 API 配置", id="provider-open-tools")
                 yield Button("保存并切换", id="provider-apply", variant="success")
                 yield Button("删除", id="provider-delete", variant="error")
                 yield Button("取消 (Esc)", id="provider-cancel")
@@ -408,6 +409,9 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
             self._load_selection(event.option.id)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "provider-open-tools":
+            self.dismiss({"action": "open_tools"})
+            return
         if event.button.id == "provider-cancel":
             self.dismiss(None)
             return
@@ -434,6 +438,124 @@ class ProviderModal(ModalScreen[dict[str, Any] | None]):
                     "api_key": self.query_one("#prov-api-key", Input).value.strip(),
                     "api_key_env": self._selected_api_key_env,
                     "model": model,
+                }
+            )
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class ToolsModal(ModalScreen[dict[str, Any] | None]):
+    """Interactive modal for configuring DeepSeek Tools API (web_search, web_fetch, ocr_file)."""
+
+    CSS = """
+    ToolsModal {
+        align: center middle;
+        background: rgba(10, 10, 14, 0.78);
+    }
+
+    #tools-dialog {
+        width: 78;
+        max-width: 95%;
+        height: auto;
+        background: #181920;
+        border: round #353644;
+        padding: 1 2;
+    }
+
+    #tools-title {
+        color: #f4f4f5;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+
+    #tools-status {
+        color: #7dd3fc;
+        margin-bottom: 1;
+        height: auto;
+    }
+
+    #tools-covered {
+        color: #a1a1aa;
+        margin-bottom: 1;
+        height: auto;
+    }
+
+    .tools-label {
+        color: #a1a1aa;
+        margin-top: 1;
+    }
+
+    #tools-actions {
+        height: auto;
+        align: right middle;
+        margin-top: 1;
+    }
+
+    #tools-actions Button {
+        margin-left: 1;
+    }
+    """
+
+    BINDINGS = [Binding("escape", "cancel", "取消")]
+
+    _SOURCE_TEXT = {
+        "tools.deepseek": "已配置（独立工具配置）",
+        "env:DEEPSEEK_API_KEY": "已配置（环境变量 DEEPSEEK_API_KEY）",
+        "providers.deepseek": "已配置（复用 deepseek 供应商 Key）",
+        "": "未配置（联网搜索、网页抓取与 OCR 暂不可用）",
+    }
+
+    def compose(self) -> ComposeResult:
+        from minisweagent.config.providers import (
+            get_deepseek_tools_config,
+            resolve_deepseek_tools_api_key,
+            resolve_deepseek_tools_base_url,
+        )
+
+        cfg = get_deepseek_tools_config()
+        key, source = resolve_deepseek_tools_api_key()
+        status_text = self._SOURCE_TEXT.get(source, source) if key else self._SOURCE_TEXT[""]
+        effective_url = resolve_deepseek_tools_base_url()
+
+        with Vertical(id="tools-dialog"):
+            yield Static("◆ 工具 API 配置（DeepSeek Search / Fetch / OCR）", id="tools-title")
+            yield Static(f"当前状态：{status_text} · 生效地址：{effective_url}", id="tools-status")
+            yield Static("覆盖工具：🔍 web_search · 🌐 web_fetch · 📑 ocr_file", id="tools-covered")
+            yield Static("DeepSeek API Key（支持 ${DEEPSEEK_API_KEY}）", classes="tools-label")
+            yield Input(
+                value=cfg.api_key,
+                password=True,
+                placeholder="sk-... 或 ${DEEPSEEK_API_KEY}（留空则尝试环境变量/deepseek供应商）",
+                id="tools-ds-key",
+            )
+            yield Static("Base URL（留空使用官方默认 https://api.deepseek.com）", classes="tools-label")
+            yield Input(
+                value=cfg.base_url,
+                placeholder="https://api.deepseek.com",
+                id="tools-ds-url",
+            )
+            with Horizontal(id="tools-actions"):
+                yield Button("保存", id="tools-save", variant="success")
+                yield Button("清空", id="tools-clear", variant="error")
+                yield Button("取消 (Esc)", id="tools-cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#tools-ds-key", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "tools-cancel":
+            self.dismiss(None)
+            return
+        if event.button.id == "tools-clear":
+            self.dismiss({"action": "clear"})
+            return
+        if event.button.id == "tools-save":
+            self.dismiss(
+                {
+                    "action": "save",
+                    "api_key": self.query_one("#tools-ds-key", Input).value.strip(),
+                    "base_url": self.query_one("#tools-ds-url", Input).value.strip(),
                 }
             )
 
@@ -759,7 +881,7 @@ class MiniTuiApp(App[None]):
                 yield Static("❯", id="input-prompt")
                 yield ChatInput(id="chat-input")
             yield Static(
-                "Enter 发送 · Ctrl+J 换行 · 点击工具展开/收起 · /provider 切换供应商 · /y 自动 · /c 确认 · /exit 退出",
+                "Enter 发送 · Shift+Enter 换行 · 点击卡片展开/收起 · /provider 模型 · /tools 工具API · /y 自动 · /c 确认 · /exit 退出",
                 id="hint-bar",
                 markup=False,
             )
@@ -996,8 +1118,15 @@ class MiniTuiApp(App[None]):
         if text == "/h":
             chat_input.clear()
             self.add_system_note(
-                "可用命令：/provider (或 /p) 选择/自定义供应商 · /model <名称> 切换模型 · /y 自动模式 · /c 确认模式 · /exit 退出"
+                "可用命令：/provider (或 /p) 模型供应商 · /tools 工具API配置 · /model <名称> 切换模型 · /y 自动 · /c 确认 · /exit 退出 · Shift+Enter 换行"
             )
+            return
+        if text in {"/tools", "/tool"}:
+            chat_input.clear()
+            if self._busy:
+                self.add_system_note("Agent 正在处理中，请稍候再配置工具 API...")
+                return
+            self.push_screen(ToolsModal(), self._on_tools_modal_result)
             return
         if text in {"/provider", "/p", "/model"}:
             chat_input.clear()
@@ -1047,6 +1176,9 @@ class MiniTuiApp(App[None]):
         if not result:
             return
         action = result.get("action")
+        if action == "open_tools":
+            self.push_screen(ToolsModal(), self._on_tools_modal_result)
+            return
         if action == "delete":
             from minisweagent.config.providers import remove_provider
 
@@ -1074,6 +1206,30 @@ class MiniTuiApp(App[None]):
                 self.add_system_note(f"已保存并切换供应商: {summary}")
             except Exception as e:
                 self.add_system_note(f"切换供应商失败: {e}", error=True)
+
+    def _on_tools_modal_result(self, result: dict[str, Any] | None) -> None:
+        self.query_one("#chat-input", ChatInput).focus()
+        if not result:
+            return
+        from minisweagent.config.providers import resolve_deepseek_tools_api_key, set_deepseek_tools_config
+
+        action = result.get("action")
+        if action == "clear":
+            set_deepseek_tools_config(api_key="", base_url="")
+            key, source = resolve_deepseek_tools_api_key()
+            suffix = f"（当前回退来源：{source}）" if key else "（当前未配置 Key）"
+            self.add_system_note(f"已清空独立 DeepSeek 工具 API 配置{suffix}")
+            return
+        if action == "save":
+            set_deepseek_tools_config(
+                api_key=result.get("api_key", ""),
+                base_url=result.get("base_url", ""),
+            )
+            key, source = resolve_deepseek_tools_api_key()
+            if key:
+                self.add_system_note(f"已保存 DeepSeek 工具 API 配置（生效来源：{source}）")
+            else:
+                self.add_system_note("已更新 DeepSeek 工具 API 配置（当前未检测到有效 Key）")
 
     def action_quit_app(self) -> None:
         self.agent._input_queue.put(None)

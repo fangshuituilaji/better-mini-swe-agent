@@ -581,3 +581,64 @@ def test_tui_provider_modal_and_quick_switch(tmp_path, monkeypatch):
     asyncio.run(scenario())
     assert len(created_configs) == 2
 
+
+def test_tui_tools_modal_and_hint_bar(tmp_path, monkeypatch):
+    """Verify /tools modal, /provider -> ToolsModal jump, Shift+Enter newline, and non-duplicate hint bar."""
+    from textual.widgets import Input, Static
+
+    from minisweagent.agents.tui import ProviderModal, ToolsModal
+    from minisweagent.config.providers import resolve_deepseek_tools_api_key, resolve_deepseek_tools_base_url
+
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setenv("MSWEA_SETTINGS_PATH", str(settings_path))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+
+    config = yaml.safe_load(Path("src/minisweagent/config/chat.yaml").read_text(encoding="utf-8"))["agent"]
+    config.pop("agent_class", None)
+
+    agent = TuiAgent(model=_make_tc_model([]), env=LocalEnvironment(), **config)
+    app = MiniTuiApp(agent=agent)
+    agent._app = app
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat_input = app.query_one("#chat-input", ChatInput)
+            hint_text = str(app.query_one("#hint-bar", Static).render())
+            assert "Shift+Enter 换行" in hint_text
+            assert "/tools" in hint_text
+            assert "Ctrl+J 换行" not in (chat_input.placeholder or "")
+
+            chat_input.insert("line1")
+            await pilot.press("shift+enter")
+            chat_input.insert("line2")
+            assert "\n" in chat_input.text
+            chat_input.clear()
+
+            # Open /tools directly and save DeepSeek Tools API config
+            chat_input.insert("/tools")
+            await pilot.press("enter")
+            await _wait_until(lambda: isinstance(app.screen, ToolsModal), pilot)
+
+            app.screen.query_one("#tools-ds-key", Input).value = "sk-tui-tools"
+            app.screen.query_one("#tools-ds-url", Input).value = "https://ds.example.com/"
+            await pilot.click("#tools-save")
+            await _wait_until(lambda: not isinstance(app.screen, ToolsModal), pilot)
+
+            assert resolve_deepseek_tools_api_key() == ("sk-tui-tools", "tools.deepseek")
+            assert resolve_deepseek_tools_base_url() == "https://ds.example.com"
+
+            # Jump from /provider -> ToolsModal
+            chat_input.insert("/provider")
+            await pilot.press("enter")
+            await _wait_until(lambda: isinstance(app.screen, ProviderModal), pilot)
+            await pilot.click("#provider-open-tools")
+            await _wait_until(lambda: isinstance(app.screen, ToolsModal), pilot)
+            await pilot.click("#tools-cancel")
+            await _wait_until(lambda: not isinstance(app.screen, ToolsModal), pilot)
+
+            chat_input.insert("/exit")
+            await pilot.press("enter")
+            await pilot.pause()
+
+    asyncio.run(scenario())
+

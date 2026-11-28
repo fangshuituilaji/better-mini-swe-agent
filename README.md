@@ -21,7 +21,7 @@
 - **多供应商与本地网关配置（`~/.better-mini-swe-agent/settings.json`）**：
   - 内置 11 个开箱即用预设：`deepseek`、`openai`、`anthropic`、`gemini`、`openrouter`、`kimi`、`zhipu`、`minimax`、`magpie`、`cc-switch`、`ollama`
   - 支持任意自定义 OpenAI / Anthropic / Gemini / OpenRouter / LiteLLM 协议中转站与私有端点
-  - 支持 CLI（`mini-extra provider`）与 TUI 内 `/provider`、`/model` 弹窗实时热切换
+  - 支持 CLI（`mini-extra provider` / `mini-extra tools`）与 TUI 内 `/provider`、`/model`、`/tools` 弹窗实时热切换
 - **全平台兼容**：支持 macOS、Linux 与 Windows（含 PowerShell 安装脚本、Windows `cmd.exe` 工具提示与 `PYTHONUTF8=1`）。
 
 ---
@@ -85,11 +85,12 @@ mini -c mini.yaml                       # 如需旧版经典 CLI，可显式指�
 | 命令 / 按键 | 说明 |
 | --- | --- |
 | `/provider` 或 `/p` | 打开供应商管理弹窗（选择预设、接入网关、自定义/删除供应商） |
+| `/tools` | 打开工具 API 配置弹窗（配置 DeepSeek Search / Fetch / OCR 密钥与地址） |
 | `/model <名称>` | 快速热切换当前供应商的模型 |
 | `/y` / `/c` | 切换 `yolo`（自动执行）/ `confirm`（执行前确认）模式 |
 | `/h` | 查看帮助提示 |
 | `/exit` 或 `Ctrl+D` | 退出应用 |
-| `Enter` / `Ctrl+J` | 发送消息 / 插入换行 |
+| `Enter` / `Shift+Enter` | 发送消息 / 插入换行 |
 
 ---
 
